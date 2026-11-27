@@ -156,6 +156,11 @@ class Spider(metaclass=ABCMeta):
 
     def __init__(self):
             self.extend = ''
+            # 实例级 Session：脚本 init 里的预热（self.sess.get）与 fetch/post 必须共用
+            # 同一个连接池，否则预热白做功（模块级 requests.get 走的是另一个全局 Session）
+            # 单例 __new__ 下 __init__ 可能被多次调用，加守卫避免重建、丢掉已建立的连接
+            if not hasattr(self, 'sess'):
+                self.sess = requests.Session()
 
     def __new__(cls, *args, **kwargs):
         if cls._instance:
@@ -198,8 +203,27 @@ class Spider(metaclass=ABCMeta):
     def manualVideoCheck(self):
         pass
 
+    def prewarm(self):
+        """预热钩子：站点脚本可重写，用 self.sess 预热站点连接（与 fetch/post 共用连接池）。
+        网关档（gw/imp，含全局 Prefers）的站点请求走壳子 OkHttp，PY 侧 self.sess 预热无效，
+        返回 gateway=True 让壳子改用 Preconnect.warm。返回值须 JSON 可序列化（app.py:action 会 json.dumps）。
+        不要在 init() 里自己起线程预热——预热由壳子统一调用本钩子触发。
+        """
+        wanted, imp = _gateway_flags(self.extend)
+        # PY 站点的 source.api 是本地脚本路径（127.0.0.1:9978/...），壳子 Preconnect
+        # 会过滤 localhost，必须把真实站点 URL 回传给壳子用于网关档预热。
+        # 约定读 self.host；脚本重写 prewarm() 时可显式指定自己的 URL。
+        url = getattr(self, 'host', '')
+        return {
+            "gateway": bool(wanted),
+            "url": url if isinstance(url, str) else '',
+        }
+
     def action(self, action):
-        pass
+        if action == "__prewarm__":
+            # app.py:action 会 json.dumps 返回值，必须 JSON 可序列化
+            return self.prewarm()
+        return None
 
     def destroy(self):
         pass
@@ -243,7 +267,7 @@ class Spider(metaclass=ABCMeta):
                     return rsp
             except Exception:
                 pass
-        rsp = requests.get(url, params=params, cookies=cookies, headers=headers, timeout=timeout, verify=verify, stream=stream, allow_redirects=allow_redirects)
+        rsp = self.sess.get(url, params=params, cookies=cookies, headers=headers, timeout=timeout, verify=verify, stream=stream, allow_redirects=allow_redirects)
         rsp.encoding = 'utf-8'
         return rsp
 
@@ -258,7 +282,7 @@ class Spider(metaclass=ABCMeta):
                     return rsp
             except Exception:
                 pass
-        rsp = requests.post(url, params=params, data=data, json=json, cookies=cookies, headers=headers, timeout=timeout, verify=verify, stream=stream, allow_redirects=allow_redirects)
+        rsp = self.sess.post(url, params=params, data=data, json=json, cookies=cookies, headers=headers, timeout=timeout, verify=verify, stream=stream, allow_redirects=allow_redirects)
         rsp.encoding = 'utf-8'
         return rsp
 

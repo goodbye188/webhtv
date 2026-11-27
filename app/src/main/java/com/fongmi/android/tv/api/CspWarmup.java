@@ -87,11 +87,44 @@ public final class CspWarmup {
                 SpiderDebug.log("csp-warmup", "init unavailable reason=%s site=%s api=%s cost=%sms", reason, site.getKey(), site.getApi(), System.currentTimeMillis() - start);
                 return false;
             }
+            triggerPrewarm(site, spider);
             SpiderDebug.log("csp-warmup", "init done reason=%s site=%s api=%s cost=%sms", reason, site.getKey(), site.getApi(), System.currentTimeMillis() - start);
             return true;
         } catch (Throwable e) {
             SpiderDebug.log("csp-warmup", "init error reason=%s site=%s err=%s msg=%s cost=%sms", reason, site.getKey(), e.getClass().getSimpleName(), e.getMessage(), System.currentTimeMillis() - start);
             return false;
+        }
+    }
+
+    /**
+     * 预热真正复用连接（与星视界 WarmQueue.triggerPrewarm 逻辑一致）：
+     * getCSP/spider()（init 已在 spider() 内跑完）之后调 `sp.action("__prewarm__")`；
+     * py 侧 base 钩子返回 JSON {"gateway":bool,"url":...}。
+     * 非网关档由脚本自己在 prewarm() 用 self.sess 预热（PY/JS/JAR 的 action 桥都通）；
+     * 网关档（gw/imp）请求走壳子 OkHttp，py 侧 self.sess 预热无效，改由 Preconnect.warm 预热 TLS。
+     */
+    private static void triggerPrewarm(Site site, Spider spider) {
+        try {
+            String result = spider.action("__prewarm__");
+            com.google.gson.JsonObject obj = null;
+            try {
+                obj = result == null ? null : App.gson().fromJson(result, com.google.gson.JsonObject.class);
+            } catch (Throwable ignored) {
+            }
+            boolean gateway = obj != null && obj.has("gateway") && obj.get("gateway").isJsonPrimitive() && obj.get("gateway").getAsBoolean();
+            if (gateway) {
+                // PY 站点 api 是本地脚本路径（127.0.0.1），Preconnect 会过滤 localhost，
+                // 必须用脚本回传的真实站点 URL；没有回传时退回 site.api（JAR/JS 可能就是真实 URL）
+                String url = null;
+                if (obj.has("url") && obj.get("url").isJsonPrimitive()) url = obj.get("url").getAsString();
+                if (url == null || url.trim().isEmpty()) url = site.getApi();
+                Preconnect.warm(url, null);
+                SpiderDebug.log("csp-warmup", "preconnect site=%s url=%s", site.getKey(), url);
+            } else {
+                SpiderDebug.log("csp-warmup", "prewarm site=%s", site.getKey());
+            }
+        } catch (Throwable t) {
+            SpiderDebug.log("csp-warmup", "prewarm-failed site=%s msg=%s", site.getKey(), t.getMessage());
         }
     }
 
