@@ -145,7 +145,14 @@ public class SiteViewModel extends ViewModel {
         execute(TaskType.RESULT, result, () -> {
             Site site = VodConfig.get().getHome();
             Result cached = HomeCache.get(site.getKey());
-            if (cached != null) result.postValue(cached);
+            if (cached != null) {
+                result.postValue(cached);          // 命中：秒显该站缓存
+            } else {
+                // 未命中（如 B→C 的 C 无缓存）：立即清空旧站 LiveData，
+                // 否则 observer 不触发，界面继续停留在上一站内容。对齐星视界 loadHome() 的
+                // if (!restored) { _rec = Loading; _partitions = empty }。
+                result.postValue(Result.empty());
+            }
             Result fresh = SiteApi.homeContent(site);
             HomeCache.put(site.getKey(), fresh);
             return fresh;
