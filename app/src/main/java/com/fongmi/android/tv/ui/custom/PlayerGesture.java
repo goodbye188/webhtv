@@ -44,6 +44,12 @@ public class PlayerGesture extends GestureDetector.SimpleOnGestureListener imple
     private float downY;
     private float volume;
     private float scale;
+    private float transX;
+    private float transY;
+    private float pivotX;
+    private float pivotY;
+    private float panLastX;
+    private float panLastY;
     private long time;
 
     public static PlayerGesture create(Activity activity, View videoView, Listener listener) {
@@ -73,6 +79,10 @@ public class PlayerGesture extends GestureDetector.SimpleOnGestureListener imple
             downY = e.getY();
         }
         if (action == MotionEvent.ACTION_POINTER_DOWN) multiTouch = true;
+        // 双指平移：捏合（changeScale）激活期间，两指同向移动则平移画面
+        if (changeScale && action == MotionEvent.ACTION_MOVE && e.getPointerCount() == 2) {
+            handlePan(e);
+        }
         if (end) listener.onTouchEnd();
         // 短剧的亮度/音量在长按之后才生效，此时 GestureDetector 已不再回调 onScroll，
         // 只能在这里自行处理移动事件，详见 handleAdjust。用实时指数判断而不是 multiTouch：
@@ -109,12 +119,24 @@ public class PlayerGesture extends GestureDetector.SimpleOnGestureListener imple
     }
 
     public void resetScale() {
-        if (scale == 1.0f) return;
-        videoView.animate().scaleX(1.0f).scaleY(1.0f).translationX(0f).translationY(0f).setDuration(250).withEndAction(() -> {
-            videoView.setPivotY(videoView.getHeight() / 2.0f);
-            videoView.setPivotX(videoView.getWidth() / 2.0f);
-            scale = 1.0f;
-        }).start();
+        if (scale == 1.0f && transX == 0f && transY == 0f) return;
+        videoView.animate().scaleX(1.0f).scaleY(1.0f).translationX(0f).translationY(0f)
+                .setDuration(250).withEndAction(() -> {
+                    videoView.setPivotX(videoView.getWidth() / 2.0f);
+                    videoView.setPivotY(videoView.getHeight() / 2.0f);
+                    scale = 1.0f;
+                    transX = 0f;
+                    transY = 0f;
+                    pivotX = 0f;
+                    pivotY = 0f;
+                }).start();
+    }
+
+    /** 手动重置平移（如双击恢复）。 */
+    public void resetTranslation() {
+        transX = 0f;
+        transY = 0f;
+        clampTranslation();
     }
 
     public void setLock(boolean lock) {
@@ -326,6 +348,13 @@ public class PlayerGesture extends GestureDetector.SimpleOnGestureListener imple
     @Override
     public boolean onScaleBegin(@NonNull ScaleGestureDetector detector) {
         if (changeBright || changeVolume || changeSpeed || changeTime || lock) return changeScale = false;
+        // 锁定 pivot 为当前缩放焦点，后续双指平移不会让画面「跳」到手指下
+        pivotX = detector.getFocusX();
+        pivotY = detector.getFocusY();
+        videoView.setPivotX(pivotX);
+        videoView.setPivotY(pivotY);
+        panLastX = detector.getFocusX();
+        panLastY = detector.getFocusY();
         return changeScale = true;
     }
 
@@ -338,11 +367,43 @@ public class PlayerGesture extends GestureDetector.SimpleOnGestureListener imple
     public boolean onScale(@NonNull ScaleGestureDetector detector) {
         scale *= detector.getScaleFactor();
         scale = Math.max(1.0f, Math.min(scale, 5.0f));
-        videoView.setPivotX(detector.getFocusX());
-        videoView.setPivotY(detector.getFocusY());
         videoView.setScaleX(scale);
         videoView.setScaleY(scale);
+        clampTranslation();
         return true;
+    }
+
+    private void handlePan(MotionEvent e) {
+        if (scale <= 1.001f) return;
+        int historySize = e.getHistorySize();
+        float dx = 0f, dy = 0f;
+        for (int i = 0; i < historySize; i++) {
+            float prevX = (i == 0) ? panLastX : e.getHistoricalX(0, i - 1);
+            float prevY = (i == 0) ? panLastY : e.getHistoricalY(0, i - 1);
+            dx += e.getHistoricalX(0, i) - prevX;
+            dy += e.getHistoricalY(0, i) - prevY;
+            panLastX = e.getHistoricalX(0, i);
+            panLastY = e.getHistoricalY(0, i);
+        }
+        dx += e.getX(0) - panLastX;
+        dy += e.getY(0) - panLastY;
+        panLastX = e.getX(0);
+        panLastY = e.getY(0);
+        transX += dx;
+        transY += dy;
+        clampTranslation();
+    }
+
+    private void clampTranslation() {
+        int width = getVideoWidth();
+        int height = getVideoHeight();
+        if (width <= 0 || height <= 0) return;
+        float maxTx = (scale - 1.0f) * width / 2.0f;
+        float maxTy = (scale - 1.0f) * height / 2.0f;
+        transX = Math.max(-maxTx, Math.min(transX, maxTx));
+        transY = Math.max(-maxTy, Math.min(transY, maxTy));
+        videoView.setTranslationX(transX);
+        videoView.setTranslationY(transY);
     }
 
     public interface Listener {
