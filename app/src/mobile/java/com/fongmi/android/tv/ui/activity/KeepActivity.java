@@ -117,7 +117,7 @@ public class KeepActivity extends BaseActivity implements KeepAdapter.OnClickLis
 
     private void setupGroupTabs() {
         List<String> names = new ArrayList<>();
-        names.add(getString(R.string.group_all));
+        names.add(getString(R.string.group_ungrouped));
         names.addAll(KeepGroupsDialog.getGroups());
         LinearLayout container = mBinding.groupTabs;
         container.removeAllViews();
@@ -131,7 +131,8 @@ public class KeepActivity extends BaseActivity implements KeepAdapter.OnClickLis
             tab.setPadding(padH, padV, padH, padV);
             tab.setBackground(ContextCompat.getDrawable(this, R.drawable.shape_keep_group_tab));
             tab.setTextColor(tabText);
-            String key = name.equals(getString(R.string.group_all)) ? "" : name;
+            // "默认"（group_ungrouped）对应 key = ""（未分组）
+            String key = name.equals(getString(R.string.group_ungrouped)) ? "" : name;
             tab.setOnClickListener(v -> {
                 mGroup = key;
                 updateTabSelected(container, key);
@@ -148,7 +149,7 @@ public class KeepActivity extends BaseActivity implements KeepAdapter.OnClickLis
         for (int i = 0; i < container.getChildCount(); i++) {
             View child = container.getChildAt(i);
             String label = ((TextView) child).getText().toString();
-            child.setSelected(label.equals(getString(R.string.group_all)) ? selected.isEmpty() : selected.equals(label));
+            child.setSelected(label.equals(getString(R.string.group_ungrouped)) ? selected.isEmpty() : selected.equals(label));
         }
     }
 

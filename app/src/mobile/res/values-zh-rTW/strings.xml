@@ -1,4 +1,4 @@
-<resources xmlns:xliff="http://schemas.android.com/apk/res-auto">
+﻿<resources xmlns:xliff="http://schemas.android.com/apk/res-auto">
 
     <!-- App -->
     <string name="app_keep">我的收藏</string>
@@ -14,12 +14,12 @@
     <string name="menu_sync">同步</string>
     <string name="menu_delete">刪除</string>
     <string name="menu_group">分組管理</string>
-    <string name="group_all">全部</string>
-    <string name="group_ungrouped">未分組</string>
+    
+    <string name="group_ungrouped">預設</string>
     <string name="group_new">新建分組</string>
     <string name="group_name_hint">分組名稱</string>
     <string name="group_rename">重新命名分組</string>
-    <string name="group_delete_confirm">刪除分組「%1$s」？其中的收藏將移入未分組。</string>
+    <string name="group_delete_confirm">刪除分組「%1$s」？其中的收藏將移入預設組。</string>
     <string name="group_move_to">移入分組</string>
     <string name="group_empty">還沒有分組，長按收藏項即可建立。</string>
     <string name="group_delete">刪除分組</string>
