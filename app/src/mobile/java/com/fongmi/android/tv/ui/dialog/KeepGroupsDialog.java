@@ -1,7 +1,6 @@
 package com.fongmi.android.tv.ui.dialog;
 
 import android.content.Context;
-import android.graphics.Typeface;
 import android.text.InputFilter;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -159,18 +158,37 @@ public class KeepGroupsDialog {
 
     @NonNull
     private static View makeRow(@NonNull final Context context, @NonNull final String group) {
-        TextView row = new TextView(context);
-        row.setText(group + "  (" + countOf(group) + ")");
-        row.setTextSize(14);
-        row.setTextColor(ContextCompat.getColor(context, R.color.white));
+        LinearLayout row = new LinearLayout(context);
+        row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(context, 8), dp(context, 10), dp(context, 8), 0);
-        row.setTypeface(null, Typeface.NORMAL);
-        row.setOnClickListener(v -> rename(context, group));
-        row.setOnLongClickListener(v -> {
-            delete(context, group);
-            return true;
-        });
+        row.setPadding(dp(context, 8), dp(context, 6), dp(context, 8), dp(context, 6));
+
+        TextView name = new TextView(context);
+        name.setText(group + "  (" + countOf(group) + ")");
+        name.setTextSize(14);
+        name.setTextColor(ContextCompat.getColor(context, R.color.white));
+        name.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams nameParams = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        row.addView(name, nameParams);
+
+        // 重命名按钮
+        TextView renameBtn = new TextView(context);
+        renameBtn.setText("✎");
+        renameBtn.setTextSize(16);
+        renameBtn.setTextColor(ContextCompat.getColor(context, R.color.white_70));
+        renameBtn.setPadding(dp(context, 8), dp(context, 4), dp(context, 8), dp(context, 4));
+        renameBtn.setOnClickListener(v -> rename(context, group));
+        row.addView(renameBtn);
+
+        // 删除按钮
+        TextView deleteBtn = new TextView(context);
+        deleteBtn.setText("✕");
+        deleteBtn.setTextSize(16);
+        deleteBtn.setTextColor(ContextCompat.getColor(context, R.color.following_danger));
+        deleteBtn.setPadding(dp(context, 8), dp(context, 4), 0, dp(context, 4));
+        deleteBtn.setOnClickListener(v -> delete(context, group));
+        row.addView(deleteBtn);
+
         return row;
     }
 
