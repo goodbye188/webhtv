@@ -23,7 +23,6 @@ import androidx.viewpager.widget.ViewPager;
 
 import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.R;
-import com.fongmi.android.tv.api.cache.HomeCache;
 import com.fongmi.android.tv.api.config.VodConfig;
 import com.fongmi.android.tv.bean.Class;
 import com.fongmi.android.tv.bean.Config;
@@ -189,12 +188,7 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
 
     private void setAdapter(Result result) {
         if (mWeb != null && mWeb.isVisible()) return;
-        // 「先显旧再刷新」：网络刷新失败时保留已显示的旧数据，不清屏
-        if (result.getTypes().isEmpty() && mResult != null && mAdapter.getItemCount() > 0) {
-            hideProgress();
-            return;
-        }
-        // 覆盖旧数据前先清空，避免 tabs 叠加
+        // 覆盖旧数据前先清空，避免重复 setAdapter 时 tabs 叠加
         mAdapter.clear();
         mAdapter.addAll(mResult = result);
         notifyPagerAdapter();
@@ -393,11 +387,10 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         requestNormalChrome();
         if (mWeb != null) mWeb.hide();
         updateToolbarMenu();
+        showProgress();
         clearPagerTypes();
         mBinding.pager.setAdapter(new PageAdapter(getChildFragmentManager()));
         setFabVisible(0);
-        // 有旧数据缓存时不转圈：缓存会立即渲染，随后静默刷新
-        if (!HomeCache.has(getHome().getKey())) showProgress();
         mViewModel.homeContent();
     }
 
