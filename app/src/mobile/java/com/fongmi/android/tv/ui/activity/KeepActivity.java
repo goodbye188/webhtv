@@ -156,7 +156,7 @@ public class KeepActivity extends BaseActivity implements KeepAdapter.OnClickLis
     private void applyFilter() {
         List<Keep> result = new ArrayList<>();
         for (Keep item : mAllKeeps) {
-            if (!mGroup.isEmpty() && !mGroup.equals(safeGroup(item))) continue;
+            if (!mGroup.equals(safeGroup(item))) continue;
             if (!mQuery.isEmpty() && (item.getVodName() == null || !item.getVodName().toLowerCase().contains(mQuery.toLowerCase()))) continue;
             result.add(item);
         }
