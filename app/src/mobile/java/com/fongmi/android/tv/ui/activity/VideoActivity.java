@@ -4095,26 +4095,11 @@ private final Task.Scope mPersonalRecommendationTasks = new Task.Scope(Task.reco
 
     private void onRotate() {
         setR1Callback();
-        int current = getRequestedOrientation();
-        // 90° 步进：横屏 → 竖屏 → 反向横屏 → 反向竖屏 → 横屏
-        int next;
-        switch (current) {
-            case ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE:
-                next = ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT;
-                break;
-            case ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT:
-            case ActivityInfo.SCREEN_ORIENTATION_PORTRAIT:
-                next = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
-                break;
-            case ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE:
-            default:
-                next = ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT;
-                break;
-        }
-        setRotate(current == ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
-                || current == ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT);
+        setRotate(!isRotate());
+        // 用户显式选择的方向要压过 checkOrientation 的自动纠正：切下一集时新视频的尺寸回调
+        // 会再次进来，否则「横屏视频手动转竖屏」会被当成过时状态立刻改回横屏。
         manualRotate = true;
-        setRequestedOrientation(next);
+        setRequestedOrientation(PlaybackOrientation.getRotateOrientation(isRotate()));
     }
 
     private void onFullscreen() {
