@@ -478,7 +478,6 @@ private int mAudioBackgroundRandomNonce;
     private boolean revealManualSearch;
     private boolean useParse;
     private boolean rotate;
-    private int videoRotation;
     private boolean manualRotate;
     private boolean detailHealthRecorded;
     private boolean playHealthRecorded;
@@ -4096,48 +4095,11 @@ private final Task.Scope mPersonalRecommendationTasks = new Task.Scope(Task.reco
 
     private void onRotate() {
         setR1Callback();
-        // 每次 +90°（mod 360）：0 → 90 → 180 → 270 → 0
-        videoRotation = (videoRotation + 90) % 360;
-        applyVideoRotation();
+        setRotate(!isRotate());
+        // 用户显式选择的方向要压过 checkOrientation 的自动纠正：切下一集时新视频的尺寸回调
+        // 会再次进来，否则「横屏视频手动转竖屏」会被当成过时状态立刻改回横屏。
         manualRotate = true;
-    }
-
-    /** 根据 videoRotation 设置 exo 的表面旋转 + 宽高交换 + 锁定屏幕方向。 */
-    private void applyVideoRotation() {
-        View exo = mBinding.exo;
-        if (exo == null) return;
-        int w = exo.getWidth();
-        int h = exo.getHeight();
-        if (w <= 0 || h <= 0) return;
-
-        int rotation = videoRotation;
-        boolean swap = rotation == 90 || rotation == 270;
-
-        // 宽高交换（仅 90/270 时）
-        ViewGroup.LayoutParams lp = exo.getLayoutParams();
-        if (swap) {
-            lp.width = h;
-            lp.height = w;
-        } else {
-            lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
-            lp.height = ViewGroup.LayoutParams.MATCH_PARENT;
-        }
-        exo.setLayoutParams(lp);
-
-        // 表面旋转
-        exo.setRotation(rotation);
-        exo.setPivotX(w / 2f);
-        exo.setPivotY(h / 2f);
-
-        // 锁定屏幕方向（不跟传感器），让旋转后的画面稳定
-        int orientation;
-        if (rotation == 0 || rotation == 180) {
-            orientation = isLand() ? ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE : ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT;
-        } else {
-            orientation = isLand() ? ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT : ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE;
-        }
-        setRequestedOrientation(orientation);
-        setRotate(swap);
+        setRequestedOrientation(PlaybackOrientation.getRotateOrientation(isRotate()));
     }
 
     private void onFullscreen() {
