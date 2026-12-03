@@ -4101,29 +4101,21 @@ private final Task.Scope mPersonalRecommendationTasks = new Task.Scope(Task.reco
         manualRotate = true;
     }
 
-    /** 旋转 exo 画面 90° 步进：交换宽高并居中，不改 Activity 方向（避免 Surface 重建导致画面丢失）。 */
+    /** 旋转视频容器 90° 步进：只做视觉旋转，不改宽高、不改 Activity 方向（避免 Surface 重建导致画面丢失）。 */
     private void applyVideoRotation() {
-        View exo = mBinding.exo;
-        if (exo == null) return;
-        int curW = exo.getWidth();
-        int curH = exo.getHeight();
-        if (curW <= 0 || curH <= 0) return;
+        ViewGroup container = mBinding.video;
+        if (container == null) return;
+        int w = container.getWidth();
+        int h = container.getHeight();
+        if (w <= 0 || h <= 0) return;
 
-        boolean swap = videoRotation == 90 || videoRotation == 270;
+        // 容器不裁剪子内容，避免旋转后视频被边界截断
+        container.setClipChildren(false);
+        container.setClipToPadding(false);
 
-        ViewGroup.LayoutParams lp = exo.getLayoutParams();
-        int newW = swap ? curH : ViewGroup.LayoutParams.MATCH_PARENT;
-        int newH = swap ? curW : ViewGroup.LayoutParams.MATCH_PARENT;
-        lp.width = newW;
-        lp.height = newH;
-        if (lp instanceof FrameLayout.LayoutParams) {
-            ((FrameLayout.LayoutParams) lp).gravity = Gravity.CENTER;
-        }
-        exo.setLayoutParams(lp);
-
-        exo.setRotation(videoRotation);
-        exo.setPivotX(newW / 2f);
-        exo.setPivotY(newH / 2f);
+        container.setRotation(videoRotation);
+        container.setPivotX(w / 2f);
+        container.setPivotY(h / 2f);
     }
 
     private void onFullscreen() {
