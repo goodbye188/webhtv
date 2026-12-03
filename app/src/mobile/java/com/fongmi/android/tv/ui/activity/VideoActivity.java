@@ -478,6 +478,7 @@ private int mAudioBackgroundRandomNonce;
     private boolean revealManualSearch;
     private boolean useParse;
     private boolean rotate;
+    private int videoRotation;
     private boolean manualRotate;
     private boolean detailHealthRecorded;
     private boolean playHealthRecorded;
@@ -4095,11 +4096,14 @@ private final Task.Scope mPersonalRecommendationTasks = new Task.Scope(Task.reco
 
     private void onRotate() {
         setR1Callback();
-        setRotate(!isRotate());
-        // 用户显式选择的方向要压过 checkOrientation 的自动纠正：切下一集时新视频的尺寸回调
-        // 会再次进来，否则「横屏视频手动转竖屏」会被当成过时状态立刻改回横屏。
+        videoRotation = (videoRotation + 90) % 360;
+        View exo = mBinding.exo;
+        if (exo != null) {
+            exo.setRotation(videoRotation);
+            exo.setPivotX(exo.getWidth() / 2f);
+            exo.setPivotY(exo.getHeight() / 2f);
+        }
         manualRotate = true;
-        setRequestedOrientation(PlaybackOrientation.getRotateOrientation(isRotate()));
     }
 
     private void onFullscreen() {
