@@ -4094,28 +4094,19 @@ private final Task.Scope mPersonalRecommendationTasks = new Task.Scope(Task.reco
         showControl();
     }
 
+    private int rotateIndex;
+    private static final int[] ROTATE_ORIENTATIONS = {
+        ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT,
+        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
+        ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT,
+        ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE,
+    };
+
     private void onRotate() {
         setR1Callback();
-        videoRotation = (videoRotation + 90) % 360;
-        applyVideoRotation();
+        rotateIndex = (rotateIndex + 1) % ROTATE_ORIENTATIONS.length;
         manualRotate = true;
-    }
-
-    /** 旋转视频容器 90° 步进：只做视觉旋转，不改宽高、不改 Activity 方向（避免 Surface 重建导致画面丢失）。 */
-    private void applyVideoRotation() {
-        ViewGroup container = mBinding.video;
-        if (container == null) return;
-        int w = container.getWidth();
-        int h = container.getHeight();
-        if (w <= 0 || h <= 0) return;
-
-        // 容器不裁剪子内容，避免旋转后视频被边界截断
-        container.setClipChildren(false);
-        container.setClipToPadding(false);
-
-        container.setRotation(videoRotation);
-        container.setPivotX(w / 2f);
-        container.setPivotY(h / 2f);
+        setRequestedOrientation(ROTATE_ORIENTATIONS[rotateIndex]);
     }
 
     private void onFullscreen() {
