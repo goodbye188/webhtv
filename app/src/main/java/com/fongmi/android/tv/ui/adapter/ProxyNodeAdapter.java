@@ -68,7 +68,10 @@ public class ProxyNodeAdapter extends RecyclerView.Adapter<ProxyNodeAdapter.View
     }
 
     private boolean isSelected(ProxyNode node) {
-        if (mSelectedUrl != null && mSelectedUrl.equals(node.getUrl())) return true;
+        // 直连型：按 url 唯一标识（getUrl() 恒非空）；内核型：按 name 唯一标识（getUrl() 恒为 ""，不可比 url）
+        if (node.isSupported()) {
+            return mSelectedUrl != null && mSelectedUrl.equals(node.getUrl());
+        }
         return mSelectedName != null && mSelectedName.equals(node.getName());
     }
 

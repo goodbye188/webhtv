@@ -427,9 +427,31 @@ public final class ProxySubscriptionManager {
         return line;
     }
 
+    /** 按 key 边界匹配 YAML 键：避免 query-server-name: 里的 name: 被误命中。 */
+    private static int indexOfKey(String inline, String key) {
+        int from = 0;
+        int keyLen = key.length();
+        while (true) {
+            int i = inline.indexOf(key, from);
+            if (i < 0) return -1;
+            // key 后必须紧跟 ':'
+            if (i + keyLen < inline.length() && inline.charAt(i + keyLen) == ':') {
+                // key 前必须是行首或非单词字符（避免 query-server-name 中的 name 被误命中）
+                if (i == 0 || !isYamlWordChar(inline.charAt(i - 1))) {
+                    return i;
+                }
+            }
+            from = i + 1;
+        }
+    }
+
+    private static boolean isYamlWordChar(char c) {
+        return Character.isLetterOrDigit(c) || c == '_' || c == '-';
+    }
+
     /** 从内联 YAML `{k: v, ...}` 里取值（够用即可，不引 yaml 库） */
     private static String yamlValue(String inline, String key) {
-        int i = inline.indexOf(key + ":");
+        int i = indexOfKey(inline, key);
         if (i < 0) return null;
         int start = i + key.length() + 1;
         while (start < inline.length() && (inline.charAt(start) == ' ')) start++;
@@ -632,7 +654,7 @@ public final class ProxySubscriptionManager {
     private String toClashProxy(ProxyNode node) {
         if (node == null) return null;
         String yaml = node.getProxyYaml();
-        if (!TextUtils.isEmpty(yaml)) return yaml;
+        if (!TextUtils.isEmpty(yaml)) return replaceYamlName(yaml, node.getName());
         if (node.isSupported()) {
             if ("socks5".equals(node.getScheme())) {
                 return clashProxyEntry("socks5", node.getName(), node.getHost(), node.getPort(),
@@ -643,6 +665,37 @@ public final class ProxySubscriptionManager {
         }
         // 链接列表节点：需要协议转换器，本移植未实现
         return null;
+    }
+
+    /**
+     * 重命名节点：同步修改 node.name 和 proxyYaml 里的 name，避免去重改名后
+     * proxy-groups 引用新名而 proxies 里仍是旧名，导致 mihomo "'xxx #3' not found"。
+     */
+    public void rename(ProxyNode node, String newName) {
+        if (node == null || TextUtils.isEmpty(newName)) return;
+        node.setName(newName);
+        String yaml = node.getProxyYaml();
+        if (!TextUtils.isEmpty(yaml)) {
+            node.setProxyYaml(replaceYamlName(yaml, newName));
+        }
+    }
+
+    /** 替换 clash YAML 条目里第一个 top-level name: 的值（保持引号风格不变）。 */
+    private static String replaceYamlName(String yaml, String newName) {
+        int i = indexOfKey(yaml, "name");
+        if (i < 0) return yaml;
+        int start = i + "name".length() + 1;
+        while (start < yaml.length() && yaml.charAt(start) == ' ') start++;
+        int end = start;
+        boolean quoted = end < yaml.length() && (yaml.charAt(end) == '"' || yaml.charAt(end) == '\'');
+        if (quoted) {
+            char q = yaml.charAt(end);
+            end = yaml.indexOf(q, end + 1);
+            if (end < 0) return yaml;
+            return yaml.substring(0, start + 1) + newName + yaml.substring(end);
+        }
+        while (end < yaml.length() && " ,\n}".indexOf(yaml.charAt(end)) < 0) end++;
+        return yaml.substring(0, start) + newName + yaml.substring(end);
     }
 
     private String clashProxyEntry(String type, String name, String host, int port,

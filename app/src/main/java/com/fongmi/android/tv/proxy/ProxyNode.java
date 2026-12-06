@@ -132,6 +132,10 @@ public class ProxyNode {
         return TextUtils.isEmpty(name) ? getAddress() : name;
     }
 
+    public void setName(String name) {
+        this.name = name;
+    }
+
     public String getScheme() {
         return TextUtils.isEmpty(scheme) ? "" : scheme;
     }
