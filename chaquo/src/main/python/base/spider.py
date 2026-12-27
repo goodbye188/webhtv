@@ -257,6 +257,15 @@ class Spider(metaclass=ABCMeta):
         clean = re.sub('[\U0001F600-\U0001F64F\U0001F300-\U0001F5FF\U0001F680-\U0001F6FF\U0001F1E0-\U0001F1FF]', '', src)
         return clean
 
+    def _session(self):
+        """懒建实例 Session：老脚本 __init__ 不调 super().__init__() 时 self.sess 不存在，
+        fetch/post 直接 AttributeError。这里兜底创建，保证所有脚本可用。"""
+        sess = getattr(self, 'sess', None)
+        if sess is None:
+            sess = requests.Session()
+            self.sess = sess
+        return sess
+
     def fetch(self, url, params=None, cookies=None, headers=None, timeout=5, verify=True, stream=False, allow_redirects = True):
         wanted, imp = _gateway_flags(self.extend)
         if wanted:
@@ -267,7 +276,7 @@ class Spider(metaclass=ABCMeta):
                     return rsp
             except Exception:
                 pass
-        rsp = self.sess.get(url, params=params, cookies=cookies, headers=headers, timeout=timeout, verify=verify, stream=stream, allow_redirects=allow_redirects)
+        rsp = self._session().get(url, params=params, cookies=cookies, headers=headers, timeout=timeout, verify=verify, stream=stream, allow_redirects=allow_redirects)
         rsp.encoding = 'utf-8'
         return rsp
 
@@ -282,7 +291,7 @@ class Spider(metaclass=ABCMeta):
                     return rsp
             except Exception:
                 pass
-        rsp = self.sess.post(url, params=params, data=data, json=json, cookies=cookies, headers=headers, timeout=timeout, verify=verify, stream=stream, allow_redirects=allow_redirects)
+        rsp = self._session().post(url, params=params, data=data, json=json, cookies=cookies, headers=headers, timeout=timeout, verify=verify, stream=stream, allow_redirects=allow_redirects)
         rsp.encoding = 'utf-8'
         return rsp
 
