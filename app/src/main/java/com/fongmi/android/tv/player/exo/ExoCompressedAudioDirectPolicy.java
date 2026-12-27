@@ -31,6 +31,7 @@ import com.github.catvod.crawler.SpiderDebug;
 import com.github.catvod.crawler.diagnostics.DiagnosticEvent;
 
 import java.nio.ByteBuffer;
+import java.lang.ref.WeakReference;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -118,6 +119,13 @@ public final class ExoCompressedAudioDirectPolicy
     private final ExoAudioDirectFailureMemory failureMemory;
     private final OutputEnvironment environment;
     private volatile boolean audioPassthroughEnabled = true;
+    /**
+     * The rate the app asked playback to run at. Compressed direct frames are decoded by the
+     * device, outside Media3's PCM processors, so the rate has to be known while an encoded
+     * format is still being admitted; applying it afterwards cannot change a track that never
+     * leaves the HAL.
+     */
+    private volatile float playbackSpeed = 1f;
     private final AtomicReference<OutputKey> pendingPcmFallback = new AtomicReference<>();
     private final AtomicBoolean initializationFailureNotified = new AtomicBoolean();
     private final AtomicReference<Runnable> initializationFailureListener =
@@ -176,10 +184,50 @@ public final class ExoCompressedAudioDirectPolicy
         }
     }
 
+    private volatile boolean pcmSpeedTransitionPending;
+    private volatile boolean speedPcmEnabled = true;
+    private volatile WeakReference<ExoSpeedAudioRenderer> speedAudioRenderer = new WeakReference<>(null);
+
+    void registerSpeedAudioRenderer(ExoSpeedAudioRenderer renderer) {
+        speedAudioRenderer = new WeakReference<>(renderer);
+    }
+
+    void releaseSpeedAudioRenderer(ExoSpeedAudioRenderer renderer) {
+        if (speedAudioRenderer.get() == renderer) speedAudioRenderer = new WeakReference<>(null);
+    }
+
+    public ExoSpeedAudioRenderer getSpeedAudioRenderer() {
+        return speedAudioRenderer.get();
+    }
+
+    public void setSpeedPcmEnabled(boolean enabled) {
+        speedPcmEnabled = enabled;
+    }
+
+    public void setPcmSpeedTransitionPending(boolean pending) {
+        pcmSpeedTransitionPending = pending;
+        if (pending) vendorDirectConfigs.clear();
+    }
+
+    /**
+     * Sets the rate the next output selection must serve. A non-1.0 rate cannot run on the vendor
+     * compressed output: nothing in that path implements rate change (this build leaves Media3's
+     * output playback-parameters path disabled), so the decoder plus PCM path is the only one
+     * where the requested speed actually happens.
+     */
+    public void setPlaybackSpeed(float speed) {
+        playbackSpeed = speed > 0f && !Float.isInfinite(speed) ? speed : 1f;
+    }
+
+    private boolean speedRequiresPcm() {
+        return pcmSpeedTransitionPending
+                || (speedPcmEnabled && Math.abs(playbackSpeed - 1f) > 0.001f);
+    }
+
     @Override
     public AudioOffloadSupport getAudioOffloadSupport(
             Format format, AudioAttributes audioAttributes) {
-        if (!audioPassthroughEnabled) return AudioOffloadSupport.DEFAULT_UNSUPPORTED;
+        if (!audioPassthroughEnabled || speedRequiresPcm()) return AudioOffloadSupport.DEFAULT_UNSUPPORTED;
         OutputKey key = OutputKey.from(format);
         DirectKey directKey = key == null ? null
                 : new DirectKey(key, effectiveAttributes(audioAttributes));
@@ -232,7 +280,9 @@ public final class ExoCompressedAudioDirectPolicy
             @Override
             public AudioOutputProvider.FormatSupport getFormatSupport(
                     AudioOutputProvider.FormatConfig config) {
-                if (!audioPassthroughEnabled && !MimeTypes.AUDIO_RAW.equals(config.format.sampleMimeType)) {
+                if ((!audioPassthroughEnabled || speedRequiresPcm())
+                        && !MimeTypes.AUDIO_RAW.equals(config.format.sampleMimeType)) {
+                    vendorDirectConfigs.clear();
                     return AudioOutputProvider.FormatSupport.UNSUPPORTED;
                 }
                 AudioOutputProvider.FormatSupport standard =
@@ -249,6 +299,12 @@ public final class ExoCompressedAudioDirectPolicy
 
                 if (standard.isFormatSupportedForOffload) {
                     vendorDirectConfigs.remove(directKey);
+                    return standard;
+                }
+
+                if (speedRequiresPcm()) {
+                    if (directKey != null) vendorDirectConfigs.remove(directKey);
+                    logDecision(config.format, key, "vendor-direct-speed-requires-pcm");
                     return standard;
                 }
 
@@ -280,13 +336,21 @@ public final class ExoCompressedAudioDirectPolicy
             public AudioOutputProvider.OutputConfig getOutputConfig(
                     AudioOutputProvider.FormatConfig config)
                     throws AudioOutputProvider.ConfigurationException {
-                if (!audioPassthroughEnabled && !MimeTypes.AUDIO_RAW.equals(config.format.sampleMimeType)) {
-                    throw new AudioOutputProvider.ConfigurationException("Audio passthrough is disabled");
+                if ((!audioPassthroughEnabled || speedRequiresPcm())
+                        && !MimeTypes.AUDIO_RAW.equals(config.format.sampleMimeType)) {
+                    throw new AudioOutputProvider.ConfigurationException("Encoded output requires native playback speed and passthrough");
                 }
                 OutputKey key = OutputKey.from(config.format);
                 AudioAttributes attributes = effectiveAttributes(config.audioAttributes);
+                DirectKey directKey = key == null ? null : new DirectKey(key, attributes);
+                if (speedRequiresPcm()) {
+                    // A direct admission cached before the rate changed must not outlive it; the
+                    // standard configuration below is the PCM one that can change rate.
+                    if (directKey != null) vendorDirectConfigs.remove(directKey);
+                    logDecision(config.format, key, "vendor-direct-speed-requires-pcm");
+                }
                 if (config.enableTunneling || key == null
-                        || !vendorDirectConfigs.containsKey(new DirectKey(key, attributes))) {
+                        || !vendorDirectConfigs.containsKey(directKey)) {
                     try {
                         return super.getOutputConfig(config);
                     } catch (RuntimeException error) {

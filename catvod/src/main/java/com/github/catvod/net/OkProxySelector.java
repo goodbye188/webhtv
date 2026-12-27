@@ -11,8 +11,11 @@ import java.net.ProxySelector;
 import java.net.SocketAddress;
 import java.net.URI;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+
+import okhttp3.HttpUrl;
 
 public class OkProxySelector extends ProxySelector {
 
@@ -21,7 +24,7 @@ public class OkProxySelector extends ProxySelector {
     private final List<Proxy> proxy;
     private final ProxySelector system;
     private final DebugEventLimiter debugLogLimiter;
-    private boolean authSet;
+    private volatile int generation;
 
     public OkProxySelector() {
         proxy = new CopyOnWriteArrayList<>();
@@ -36,7 +39,7 @@ public class OkProxySelector extends ProxySelector {
         items.forEach(Proxy::init);
         proxy.addAll(items);
         proxy.sort(null);
-        SpiderDebug.log("proxy", "selector add rules=%s total=%s", items.size(), proxy.size());
+        if (SpiderDebug.isEnabled()) SpiderDebug.log("proxy", "selector add rules=%s total=%s", items.size(), proxy.size());
     }
 
     /** 照抄星落：移除同名旧节点后加入新节点，再按自然序排序。星落 ProxySubscriptionManager 依赖它。 */
@@ -51,13 +54,17 @@ public class OkProxySelector extends ProxySelector {
         int before = proxy.size();
         proxy.removeIf(item -> item.getName().equals(name));
         int removed = before - proxy.size();
-        if (removed > 0) SpiderDebug.log("proxy", "selector remove name=%s removed=%s total=%s", name, removed, proxy.size());
+        if (removed > 0) {
+            generation++;
+            if (SpiderDebug.isEnabled()) SpiderDebug.log("proxy", "selector remove name=%s removed=%s total=%s", name, removed, proxy.size());
+        }
     }
 
     public synchronized void clear() {
         Authenticator.setDefault(null);
         proxy.clear();
-        SpiderDebug.log("proxy", "selector clear");
+        generation++;
+        if (SpiderDebug.isEnabled()) SpiderDebug.log("proxy", "selector clear");
     }
 
     public List<Proxy> getProxy() {
@@ -71,25 +78,68 @@ public class OkProxySelector extends ProxySelector {
     @Override
     public List<java.net.Proxy> select(URI uri) {
         String host = uri.getHost();
+        return getProxies(uri, host, find(host), null);
+    }
+
+    Policy policy(HttpUrl url, Policy previous) {
+        int currentGeneration = generation;
+        String host = url.host();
+        URI uri = url.uri();
+        Match match = find(host);
+        Proxy inherited = match == null && canInherit(host, previous, currentGeneration) ? previous.rule : null;
+        Proxy rule = match == null ? inherited : match.rule();
+        return new Policy(url, rule, getProxies(uri, host, match, inherited), this, currentGeneration);
+    }
+
+    private boolean canInherit(String host, Policy previous, int currentGeneration) {
+        return previous != null && previous.rule != null && previous.generation == currentGeneration
+                && proxy.contains(previous.rule) && !previous.rule.getProxies().isEmpty() && !isLoopback(host);
+    }
+
+    private boolean isLocal(String host) {
+        return "127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host);
+    }
+
+    private boolean isLoopback(String host) {
+        return isLocal(host) || host.endsWith(".localhost") || (host.startsWith("127.") && host.matches("127(?:\\.[0-9]{1,3}){3}"))
+                || "::1".equals(host) || "0:0:0:0:0:0:0:1".equals(host);
+    }
+
+    private Match find(String host) {
+        if (host == null || isLocal(host)) return null;
+        for (Proxy item : proxy) {
+            for (String rule : item.getHosts()) {
+                if (matches(host, rule)) return new Match(item, rule);
+            }
+        }
+        return null;
+    }
+
+    private List<java.net.Proxy> getProxies(URI uri, String host, Match match, Proxy inherited) {
+        if (match != null) {
+            Proxy item = match.rule();
+            List<java.net.Proxy> selected = item.getProxies().isEmpty() ? fallback(uri, "empty-proxy") : item.getProxies();
+            logSelection(uri, "hit", host, match.pattern(), item.getName(), selected.size());
+            return selected;
+        }
+        if (inherited != null) {
+            List<java.net.Proxy> selected = inherited.getProxies();
+            logSelection(uri, "inherited", host, "", inherited.getName(), selected.size());
+            return selected;
+        }
         if (proxy.isEmpty()) return fallback(uri, "no-rule");
         if (host == null) return fallback(uri, "no-host");
         // 环回目标强制直连：不能咨询系统代理（Android 全局 http_proxy 一旦被设置，
         // system.select(127.0.0.1) 会把壳子自己的环回调用也送进代理，mihomo 拒收环回
         // 目标 → 网关 ping 桥失败 → 端口挑选螺旋。环回到环回必须永远直连。）
-        if ("127.0.0.1".equals(host) || "localhost".equalsIgnoreCase(host) || "::1".equals(host)) {
+        if (isLocal(host) || "::1".equals(host)) {
             logFallback(uri, "local-target", 1);
             return List.of(java.net.Proxy.NO_PROXY);
         }
-        for (Proxy item : proxy) {
-            for (String rule : item.getHosts()) {
-                if (!matches(host, rule)) continue;
-                List<java.net.Proxy> selected = item.getProxies().isEmpty() ? fallback(uri, "empty-proxy") : item.getProxies();
-                logSelection(uri, "hit", host, rule, item.getName(), selected.size());
-                return selected;
-            }
-        }
         return fallback(uri, "no-match");
     }
+
+    private record Match(Proxy rule, String pattern) { }
 
     private List<java.net.Proxy> fallback(URI uri, String reason) {
         List<java.net.Proxy> selected = fallback(uri);
@@ -136,5 +186,51 @@ public class OkProxySelector extends ProxySelector {
         String key = event + '|' + detail + '|' + scheme + '|' + host + '|' + errorType;
         long nowMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime());
         return debugLogLimiter.acquire(key, nowMs, DEBUG_LOG_INTERVAL_MS);
+    }
+
+    static final class Policy extends ProxySelector {
+
+        private final Proxy rule;
+        private final List<java.net.Proxy> proxies;
+        private final OkProxySelector selector;
+        private final int generation;
+        private final String scheme;
+        private final String host;
+        private final int port;
+
+        private Policy(HttpUrl url, Proxy rule, List<java.net.Proxy> proxies, OkProxySelector selector, int generation) {
+            this.scheme = url.scheme();
+            this.host = url.host();
+            this.port = url.port();
+            this.rule = rule;
+            this.proxies = List.copyOf(proxies);
+            this.selector = selector;
+            this.generation = generation;
+        }
+
+        Proxy rule() {
+            return rule;
+        }
+
+        @Override
+        public List<java.net.Proxy> select(URI uri) {
+            return proxies;
+        }
+
+        @Override
+        public void connectFailed(URI uri, SocketAddress socketAddress, IOException e) {
+            selector.connectFailed(uri, socketAddress, e);
+        }
+
+        @Override
+        public boolean equals(Object object) {
+            if (!(object instanceof Policy other)) return false;
+            return rule == other.rule && selector == other.selector && generation == other.generation && port == other.port && scheme.equals(other.scheme) && host.equals(other.host) && proxies.equals(other.proxies);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(System.identityHashCode(rule), System.identityHashCode(selector), generation, scheme, host, port, proxies);
+        }
     }
 }

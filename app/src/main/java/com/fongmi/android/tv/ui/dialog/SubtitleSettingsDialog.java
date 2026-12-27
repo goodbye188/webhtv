@@ -9,7 +9,6 @@ import androidx.appcompat.app.AlertDialog;
 import androidx.fragment.app.FragmentActivity;
 
 import com.fongmi.android.tv.R;
-import com.fongmi.android.tv.setting.Setting;
 import com.fongmi.android.tv.theme.WebHtvAlertDialogBuilder;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.textfield.TextInputEditText;
@@ -39,62 +38,6 @@ public final class SubtitleSettingsDialog {
                     d.dismiss();
                 })
                 .show();
-        LightDialog.apply(dialog);
-    }
-
-    public static void showSourceSummary(FragmentActivity activity, java.util.List<com.fongmi.android.tv.subtitle.provider.SubtitleProvider> providers, Runnable onSaved) {
-        if (activity == null) return;
-        if (providers == null || providers.isEmpty()) {
-            AlertDialog dialog = new WebHtvAlertDialogBuilder(activity, R.style.Theme_WebHTV_Dialog)
-                    .setTitle(R.string.player_subtitle_source)
-                    .setMessage(R.string.player_subtitle_source_empty)
-                    .setPositiveButton(R.string.dialog_positive, null)
-                    .show();
-            LightDialog.apply(dialog);
-            return;
-        }
-        String[] names = new String[providers.size()];
-        for (int i = 0; i < providers.size(); i++) names[i] = providers.get(i).getName();
-        AlertDialog dialog = new WebHtvAlertDialogBuilder(activity, R.style.Theme_WebHTV_Dialog)
-                .setTitle(R.string.player_subtitle_source)
-                .setNegativeButton(R.string.dialog_negative, null)
-                .setItems(names, (d, which) -> showSourceEnvironment(activity, providers.get(which), onSaved))
-                .show();
-        LightDialog.apply(dialog);
-    }
-
-    private static void showSourceEnvironment(FragmentActivity activity, com.fongmi.android.tv.subtitle.provider.SubtitleProvider provider, Runnable onSaved) {
-        TextInputEditText input = new TextInputEditText(activity);
-        input.setSingleLine(false);
-        input.setMinLines(4);
-        input.setText(Setting.getSubtitleSourceEnvironment(provider.getKey()));
-        TextInputLayout layout = new TextInputLayout(activity);
-        layout.setHint(activity.getString(R.string.player_subtitle_source_environment));
-        layout.setBoxBackgroundMode(TextInputLayout.BOX_BACKGROUND_OUTLINE);
-        layout.addView(input, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        LinearLayout container = new LinearLayout(activity);
-        container.setOrientation(LinearLayout.VERTICAL);
-        int horizontal = dp(activity, 20);
-        container.setPadding(horizontal, dp(activity, 8), horizontal, 0);
-        container.addView(layout);
-        AlertDialog dialog = new WebHtvAlertDialogBuilder(activity, R.style.Theme_WebHTV_Dialog)
-                .setTitle(provider.getName())
-                .setView(container)
-                .setNegativeButton(R.string.dialog_negative, null)
-                .setPositiveButton(R.string.dialog_positive, null)
-                .show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-            String value = input.getText() == null ? "" : input.getText().toString().trim();
-            try {
-                if (!value.isEmpty() && !com.google.gson.JsonParser.parseString(value).isJsonObject()) throw new IllegalArgumentException();
-            } catch (RuntimeException e) {
-                layout.setError(activity.getString(R.string.player_subtitle_source_environment_invalid));
-                return;
-            }
-            Setting.putSubtitleSourceEnvironment(provider.getKey(), value);
-            if (onSaved != null) onSaved.run();
-            dialog.dismiss();
-        });
         LightDialog.apply(dialog);
     }
 

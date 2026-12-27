@@ -37,6 +37,10 @@ public abstract class KeepDao extends BaseDao<Keep> {
     @Query("UPDATE Keep SET `group` = '' WHERE type = 0 AND `group` = :group")
     public abstract void deleteGroup(String group);
 
+    @Query("SELECT * FROM Keep WHERE type = 0 AND cid = :cid AND `key` IN (:key, :alias) " +
+            "ORDER BY progressTime DESC, `key` = :key DESC")
+    public abstract List<Keep> findAliases(int cid, String key, String alias);
+
     @Query("SELECT * FROM Keep WHERE type = 1 AND `key` = :key")
     public abstract Keep find(String key);
 

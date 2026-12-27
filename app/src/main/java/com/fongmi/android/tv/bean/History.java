@@ -31,11 +31,13 @@ import com.fongmi.android.tv.setting.Setting;
 import com.fongmi.android.tv.utils.ResUtil;
 import com.fongmi.android.tv.utils.TmdbLanguagePolicy;
 import com.fongmi.android.tv.utils.Util;
+import com.google.gson.Gson;
 import com.google.gson.annotations.SerializedName;
 import com.google.gson.reflect.TypeToken;
 
 import java.lang.reflect.Type;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -43,15 +45,20 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 @Entity
 public class History implements Diffable<History> {
 
     private static final long HISTORY_REFRESH_DEBOUNCE = 500;
+    /** 线路内核表用独立 Gson：历史记录在无 App 上下文的单元测试里也会被构造。 */
+    private static final Gson KERNEL_JSON = new Gson();
     private static final Runnable HISTORY_REFRESH = RefreshEvent::history;
     private static final long NEAR_END_MIN_MS = TimeUnit.SECONDS.toMillis(5);
     private static final long NEAR_END_MAX_MS = TimeUnit.SECONDS.toMillis(30);
     private static final long ENDING_MIN_PLAYED_MS = TimeUnit.MINUTES.toMillis(1);
+    /** 只由集号/链接构成的占位标题：进度写回时不得覆盖已落库的真实片名。 */
+    private static final Pattern EPISODE_ONLY_NAME = Pattern.compile("^(?:第\\s*)?[0-9零〇一二三四五六七八九十百]+\\s*(?:[集话話回期章节節])$");
 
     @NonNull
     @PrimaryKey
@@ -122,6 +129,16 @@ public class History implements Diffable<History> {
     @ColumnInfo(defaultValue = "-1")
     private int player = PlayerSetting.NONE;
     /**
+     * 按线路（flag）记住的内核，JSON：{@code {"高清线路1":0,"高清线路2":3}}，空串表示没有线路级记录。
+     *
+     * <p>必须按线路分：一条历史记录只有一个 {@link #vodFlag} 且会随用户换线路改写，
+     * 只存一个整剧值就会把线路 A 的选择带到线路 B。存整张表而不拆列的理由同
+     * {@link #subtitleSource}——它不进 WHERE / ORDER BY，也不参与去重。
+     */
+    @SerializedName("kernelByFlag")
+    @ColumnInfo(defaultValue = "")
+    private String kernelByFlag = "";
+    /**
      * 外挂字幕来源的 JSON（{@link SubtitleSource}），空串表示这条记录没有外部字幕偏好。
      *
      * <p>存整个值对象而不是拆五列：这几个字段没有一个会进 WHERE 或 ORDER BY，
@@ -132,6 +149,7 @@ public class History implements Diffable<History> {
     private String subtitleSource;
     private transient long updateTime;
     private transient String playbackSourceKey;
+    private transient boolean keepPreview;
     @SerializedName("sourceBindingKey")
     @ColumnInfo(defaultValue = "")
     private String sourceBindingKey;
@@ -178,9 +196,11 @@ public class History implements Diffable<History> {
         item.tmdbSeasonNumber = tmdbSeasonNumber;
         item.tmdbEpisodeNumber = tmdbEpisodeNumber;
         item.player = player;
+        item.kernelByFlag = kernelByFlag;
         item.subtitleSource = subtitleSource;
         item.updateTime = updateTime;
         item.playbackSourceKey = playbackSourceKey;
+        item.keepPreview = keepPreview;
         item.sourceBindingKey = sourceBindingKey;
         item.displayIdentity = displayIdentity;
         return item;
@@ -251,6 +271,32 @@ public class History implements Diffable<History> {
         int tmdbId = explicitTmdbItem == null ? 0 : explicitTmdbItem.getTmdbId();
         String mediaType = explicitTmdbItem == null ? "" : explicitTmdbItem.getMediaType();
         return findPlayback(key, vodNames, flags, tmdbId, mediaType, expectedSeason);
+    }
+
+    /** The favorite launch token is bound to one route. Normal searches never consult Keep. */
+    public static History findPlayback(String key, List<String> vodNames, List<Flag> flags, TmdbItem item,
+                                       int expectedSeason, String keepKey) {
+        History history = findPlayback(key, vodNames, flags, item, expectedSeason);
+        if (history != null || TextUtils.isEmpty(keepKey) || !keepKey.equals(key)) return history;
+        int cid = VodConfig.getCid();
+        String alias = Keep.alternateKey(cid, key);
+        History other = alias.equals(key) ? null : find(cid, alias);
+        if (other != null && isSeasonEligible(other, key, expectedSeason)) {
+            return findPlaybackCandidate(key, Collections.singletonList(other), flags, expectedSeason);
+        }
+        History preview = Keep.resumeProgress(cid, key, flags, item, expectedSeason);
+        if (preview != null) preview.keepPreview = true;
+        return preview;
+    }
+
+    /** Metadata, flag selection and detail-page exits must not resurrect cleared history. */
+    public boolean isKeepPreview() {
+        return keepPreview;
+    }
+
+    public void markPlaybackStarted() {
+        keepPreview = false;
+        setCreateTime(System.currentTimeMillis());
     }
 
     private static History findPlayback(String key, List<String> vodNames, List<Flag> flags, int explicitTmdbId, String explicitMediaType, int expectedSeason) {
@@ -508,7 +554,7 @@ public class History implements Diffable<History> {
         return null;
     }
 
-    private static boolean isSeasonEligible(History item, String requestedKey, int expectedSeason) {
+    static boolean isSeasonEligible(History item, String requestedKey, int expectedSeason) {
         if (item == null) return false;
         if (expectedSeason < 0) {
             boolean tmdbTv = item.getTmdbId() > 0 && "tv".equalsIgnoreCase(item.getMediaType());
@@ -680,6 +726,29 @@ public class History implements Diffable<History> {
         this.vodName = vodName;
     }
 
+    /**
+     * 片名是否可作为稳定标题：空值、URL、纯集号以及 null/undefined 这类进度载荷占位值都不算。
+     * 显示投影需要改名时直接走 {@link #setVodName(String)}，不要经过这里。
+     */
+    public static boolean isRealVodName(String name) {
+        if (name == null) return false;
+        String value = name.trim();
+        if (value.isEmpty()) return false;
+        String lower = value.toLowerCase(Locale.ROOT);
+        if (lower.equals("null") || lower.equals("undefined") || value.equals("-")) return false;
+        if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("file://")) return false;
+        return !EPISODE_ONLY_NAME.matcher(value).matches();
+    }
+
+    /**
+     * 进度写回时的片名选择：占位值不得顶替真实片名，真实片名之间仍按新值纠正，
+     * 两者都不可用时保持原行为（沿用写回值）。
+     */
+    public static String preferStableVodName(String existing, String incoming) {
+        if (isRealVodName(incoming)) return incoming;
+        return isRealVodName(existing) ? existing : incoming;
+    }
+
     public String getVodFlag() {
         return vodFlag;
     }
@@ -738,6 +807,15 @@ public class History implements Diffable<History> {
 
     public long getUpdateTime() {
         return updateTime;
+    }
+
+    public void setUpdateTime(long updateTime) {
+        this.updateTime = updateTime;
+    }
+
+    public History markSynced() {
+        this.updateTime = System.currentTimeMillis();
+        return this;
     }
 
     public long getOpening() {
@@ -813,16 +891,60 @@ public class History implements Diffable<History> {
         return player;
     }
 
-    public int getPlayerOrDefault() {
-        return PlayerSetting.resolvePlayer(player);
-    }
-
-    public boolean hasPlayer() {
-        return PlayerSetting.isPlayer(player);
-    }
-
+    /**
+     * 实体/Gson 反序列化用的写入点，原样保存不做净化。
+     * 这个字段已降级为旧版整剧值：新写入走 {@link #setKernelForFlag(String, int)}，
+     * 它不再参与内核判定（v48→v49 迁移会把它清空），只为升级与备份兼容保留形状。
+     */
     public void setPlayer(int player) {
-        this.player = PlayerSetting.sanitizePlayer(player);
+        this.player = player;
+    }
+
+    public String getKernelByFlag() {
+        return kernelByFlag;
+    }
+
+    public void setKernelByFlag(String kernelByFlag) {
+        this.kernelByFlag = kernelByFlag == null ? "" : kernelByFlag;
+    }
+
+    /** 该线路记住的内核；没有记录返回 {@link PlayerSetting#NONE}。 */
+    public int getKernelForFlag(String flag) {
+        Integer kernel = kernelByFlagMap().get(Objects.toString(flag, ""));
+        return kernel != null && PlayerSetting.isPlayer(kernel) ? kernel : PlayerSetting.NONE;
+    }
+
+    /** 记录用户为该线路选定的内核。 */
+    public void setKernelForFlag(String flag, int kernel) {
+        if (!PlayerSetting.isPlayer(kernel)) return;
+        LinkedHashMap<String, Integer> map = kernelByFlagMap();
+        map.put(Objects.toString(flag, ""), kernel);
+        setKernelByFlagMap(map);
+    }
+
+    /**
+     * 本次播放可沿用的内核：跨源聚合来的记录不沿用（内核不该跟着记录跨源走），
+     * 该线路没有记录就回落到设置页的全局默认。
+     */
+    public int getPlaybackPlayerOrDefault(String flag) {
+        if (isCrossSourcePlayback()) return PlayerSetting.getPlayer();
+        int kernel = getKernelForFlag(flag);
+        return PlayerSetting.isPlayer(kernel) ? kernel : PlayerSetting.getPlayer();
+    }
+
+    private LinkedHashMap<String, Integer> kernelByFlagMap() {
+        if (kernelByFlag == null || kernelByFlag.trim().isEmpty()) return new LinkedHashMap<>();
+        try {
+            LinkedHashMap<String, Integer> map = KERNEL_JSON.fromJson(kernelByFlag, new TypeToken<LinkedHashMap<String, Integer>>() {}.getType());
+            return map == null ? new LinkedHashMap<>() : map;
+        } catch (Exception e) {
+            // 一条脏数据不能让整条历史不可用。
+            return new LinkedHashMap<>();
+        }
+    }
+
+    private void setKernelByFlagMap(LinkedHashMap<String, Integer> map) {
+        kernelByFlag = map == null || map.isEmpty() ? "" : KERNEL_JSON.toJson(map);
     }
 
     public String getSubtitleSource() {
@@ -1132,7 +1254,7 @@ public class History implements Diffable<History> {
     }
 
     private History merge(boolean force) {
-        if (!canMergeByName()) return this;
+        if (keepPreview || !canMergeByName()) return this;
         return merge(findByName(getVodName()), force);
     }
 
@@ -1166,6 +1288,7 @@ public class History implements Diffable<History> {
             long deletedAt = Math.max(latestDeletion(tombstones, previous), latestDeletion(tombstones, key));
             if (!writeSurvivesDeletion(getCreateTime(), deletedAt)) return null;
             before[0] = find(getCid(), previous);
+            if (before[0] != null) setVodName(preferStableVodName(before[0].getVodName(), vodName));
             if (!TextUtils.isEmpty(previous)) {
                 AppDatabase.get().getTmdbSeasonProgressDao().replaceSourceHistoryKey(getCid(), previous, key);
                 AppDatabase.get().getHistoryDao().delete(getCid(), previous);
@@ -1173,6 +1296,7 @@ public class History implements Diffable<History> {
             }
             AppDatabase.get().getHistoryDao().insertOrUpdate(this);
             TmdbSeasonProgressStore.write(this);
+            Keep.mirrorProgress(this);
             saved[0] = true;
             return null;
         });
@@ -1184,6 +1308,31 @@ public class History implements Diffable<History> {
         return cid(cid).merge(true).save();
     }
 
+    /**
+     * 原源租约进度写回：只按本行显式 cid/key 落库，保留删除墓碑／季进度事务，
+     * 但不走当前配置的 TMDB enrich，也不新建已被删除的记录。
+     */
+    public History saveOriginProgress(long originPosition, long originDuration) {
+        if (originPosition < 0 && originDuration <= 0) return this;
+        boolean[] saved = {false};
+        TmdbSeasonProgressStore.runInTransaction(() -> {
+            History before = find(getCid(), getKey());
+            if (before == null || before.getTmdbId() != getTmdbId()) return null;
+            long deletedAt = latestDeletion(PlaybackDeleteTombstoneStore.snapshot(), getKey());
+            if (!writeSurvivesDeletion(getCreateTime(), deletedAt)) return null;
+            setVodName(preferStableVodName(before.getVodName(), vodName));
+            position = Math.max(0, originPosition);
+            if (originDuration > 0) duration = originDuration;
+            createTime = updateTime = System.currentTimeMillis();
+            AppDatabase.get().getHistoryDao().insertOrUpdate(this);
+            TmdbSeasonProgressStore.write(this);
+            Keep.mirrorProgress(this);
+            saved[0] = true;
+            return null;
+        });
+        if (saved[0]) notifyChanged();
+        return this;
+    }
     private void enrichTmdbId() {
         if (tmdbId > 0 || !Setting.isHistoryAggregationEffective()) return;
         String siteKey = getSiteKey();
@@ -1197,25 +1346,63 @@ public class History implements Diffable<History> {
     }
 
     public History save() {
+        return persist(false, false);
+    }
+
+    public boolean saveSnapshot(boolean mergeByName) {
+        boolean[] written = {false};
+        persist(true, mergeByName, written);
+        return written[0];
+    }
+
+    private History persist(boolean rejectStale, boolean mergeByName) {
+        return persist(rejectStale, mergeByName, null);
+    }
+
+    private History persist(boolean rejectStale, boolean mergeByName, boolean[] written) {
+        if (keepPreview) return this;
         enrichTmdbId();
-        updateTime = System.currentTimeMillis();
+        if (!rejectStale) updateTime = Math.max(updateTime, System.currentTimeMillis());
         History[] before = {null};
         boolean[] saved = {false};
-        TmdbSeasonProgressStore.runInTransaction(() -> {
+        Runnable write = () -> TmdbSeasonProgressStore.runInTransaction(() -> {
             long deletedAt = latestDeletion(PlaybackDeleteTombstoneStore.snapshot(), getKey());
             if (!writeSurvivesDeletion(getCreateTime(), deletedAt)) return null;
             before[0] = find(getCid(), getKey());
+            if (rejectStale && isOlderThanPersisted(before[0])) return null;
+            if (mergeByName && canMergeByName()) {
+                List<History> items = findByName(getCid(), getVodName());
+                for (History item : items) {
+                    if (!isOlderThanPersisted(item) && item.shouldMerge(this, false)) item.copyTo(this).delete();
+                }
+            }
+            if (before[0] != null) setVodName(preferStableVodName(before[0].getVodName(), vodName));
             if (mediaIdentityChanged(before[0], this)) {
                 AppDatabase.get().getTmdbSeasonProgressDao().deleteBySource(getCid(), getKey());
             }
             AppDatabase.get().getHistoryDao().insertOrUpdate(this);
             TmdbSeasonProgressStore.write(this);
+            Keep.mirrorProgress(this);
             saved[0] = true;
             return null;
         });
+        if (mergeByName && canMergeByName()) {
+            synchronized (PlaybackProgressWriter.class) {
+                write.run();
+            }
+        } else {
+            write.run();
+        }
+        if (written != null) written[0] = saved[0];
         if (saved[0] && recommendationSignalsChanged(before[0], this)) notifyChanged();
         if (saved[0]) FollowingStore.project(this);
         return this;
+    }
+
+    private boolean isOlderThanPersisted(History persisted) {
+        if (persisted == null) return false;
+        long incoming = Math.max(getCreateTime(), getUpdateTime());
+        return incoming > 0 && persisted.getCreateTime() > incoming;
     }
 
     public History delete() {

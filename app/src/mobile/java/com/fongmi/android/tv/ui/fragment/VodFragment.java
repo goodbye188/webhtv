@@ -1,7 +1,6 @@
 package com.fongmi.android.tv.ui.fragment;
 
 import android.net.Uri;
-import android.app.Activity;
 import android.view.LayoutInflater;
 import android.view.Menu;
 import android.view.MenuItem;
@@ -15,10 +14,8 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentManager;
-import androidx.fragment.app.FragmentStatePagerAdapter;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.viewbinding.ViewBinding;
-import androidx.viewpager.widget.PagerAdapter;
 import androidx.viewpager.widget.ViewPager;
 
 import com.fongmi.android.tv.App;
@@ -47,6 +44,7 @@ import com.fongmi.android.tv.ui.activity.HomeActivity;
 import com.fongmi.android.tv.ui.activity.HistoryActivity;
 import com.fongmi.android.tv.ui.activity.KeepActivity;
 import com.fongmi.android.tv.ui.activity.SearchActivity;
+import com.fongmi.android.tv.ui.adapter.CategoryPagerAdapter;
 import com.fongmi.android.tv.ui.adapter.TypeAdapter;
 import com.fongmi.android.tv.ui.base.BaseFragment;
 import com.fongmi.android.tv.ui.dialog.ApkPushDialog;
@@ -173,7 +171,27 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         mBinding.type.setHasFixedSize(true);
         mBinding.type.setItemAnimator(null);
         mBinding.type.setAdapter(mAdapter = new TypeAdapter(this));
+        setPager();
+    }
+
+    private void setPager() {
         mBinding.pager.setAdapter(new PageAdapter(getChildFragmentManager()));
+    }
+
+    private void clearPages() {
+        for (Fragment child : getChildFragmentManager().getFragments()) {
+            if (child instanceof FilterDialog dialog) dialog.dismissAllowingStateLoss();
+        }
+        if (mBinding.pager.getAdapter() instanceof PageAdapter adapter) adapter.clearPages(mBinding.pager);
+    }
+
+    private void setCategories(Result result) {
+        clearPages();
+        mAdapter.setItems(mResult = result);
+        setPager();
+        setFabVisible(0);
+        mBinding.typeMore.setVisibility(View.GONE);
+        mBinding.type.post(this::updateTypeMoreVisible);
     }
 
     private void setWebView() {
@@ -188,13 +206,7 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
 
     private void setAdapter(Result result) {
         if (mWeb != null && mWeb.isVisible()) return;
-        // 覆盖旧数据前先清空，避免重复 setAdapter 时 tabs 叠加
-        mAdapter.clear();
-        mAdapter.addAll(mResult = result);
-        notifyPagerAdapter();
-        mBinding.typeMore.setVisibility(View.GONE);
-        mBinding.type.post(this::updateTypeMoreVisible);
-        setFabVisible(0);
+        setCategories(result);
         updateToolbarMenu();
         hideProgress();
         showContent();
@@ -227,7 +239,10 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     }
 
     private void onTop(View view) {
-        getFragment().scrollToTop();
+        if (mAdapter.getItemCount() > 0) {
+            FolderFragment fragment = getFragment();
+            if (fragment != null) fragment.scrollToTop();
+        }
         mBinding.top.setVisibility(View.INVISIBLE);
         if (mBinding.filter.getVisibility() == View.INVISIBLE) mBinding.filter.show();
         else if (mBinding.link.getVisibility() == View.INVISIBLE) mBinding.link.show();
@@ -287,7 +302,10 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     }
 
     private void onFilter(View view) {
-        if (mAdapter.getItemCount() > 0) FilterDialog.create().filter(mAdapter.get(mBinding.pager.getCurrentItem()).getFilters()).show(this);
+        if (mAdapter.getItemCount() > 0) {
+            FolderFragment fragment = getFragment();
+            if (fragment != null) FilterDialog.create().filter(fragment.getFilters()).show(this);
+        }
     }
 
     private boolean onMenuItemClick(MenuItem item) {
@@ -388,9 +406,7 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         if (mWeb != null) mWeb.hide();
         updateToolbarMenu();
         showProgress();
-        clearPagerTypes();
-        mBinding.pager.setAdapter(new PageAdapter(getChildFragmentManager()));
-        setFabVisible(0);
+        setCategories(Result.empty());
         mViewModel.homeContent();
     }
 
@@ -409,14 +425,10 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     }
 
     private void clearPagerTypes() {
-        mAdapter.clear();
+        clearPages();
+        mAdapter.setItems(Result.empty());
+        setPager();
         mBinding.typeMore.setVisibility(View.GONE);
-        notifyPagerAdapter();
-    }
-
-    private void notifyPagerAdapter() {
-        PagerAdapter adapter = mBinding.pager.getAdapter();
-        if (adapter != null) adapter.notifyDataSetChanged();
     }
 
     public Result getResult() {
@@ -448,6 +460,20 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     }
 
     @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onHomeContent(RefreshEvent.HomeContent event) {
+        Site site = getHome();
+        if (!event.matchesSite(site.getKey())) return;
+        if (mWeb != null && mWeb.isVisible()) {
+            if (!mWeb.load(site, true)) {
+                showNativeContent();
+                homeContent();
+            }
+            return;
+        }
+        mViewModel.refreshHomeContent(site);
+    }
+
+    @Subscribe(threadMode = ThreadMode.MAIN)
     public void onRefreshEvent(RefreshEvent event) {
         switch (event.getType()) {
             case HOME:
@@ -471,7 +497,7 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
                 break;
             case CATEGORY:
                 if (mWeb != null && mWeb.isVisible()) return;
-                getFragment().onRefresh();
+                if (mAdapter.getItemCount() > 0) getFragment().onRefresh();
                 break;
         }
     }
@@ -493,11 +519,12 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
                 hideState();
                 break;
             case ERROR:
-                // 设计文档 §9.9：错误态要给出「错误色 + 原因 + 重试动作」。
-                // 改动前这里只 hideProgress()——于是内容源加载失败后首页是**一片空白**，
-                // 用户只看到一个会消失的吐司，既不知道原因也没有重试入口。
+                // 失败不接管整屏：全屏错误态会把顶栏（含内容源切换）一起盖掉，用户既切不了源
+                // 也进不去设置，而吐司几秒后消失，页面上没有任何恢复入口。这里只收起转圈与
+                // 浮层、回到原生首页，失败原因由吐司提示。
                 hideProgress();
-                showError(event.message());
+                hideState();
+                showNativeContent();
                 break;
             case NO_CONFIG:
                 // 还没配接口：不是失败，所以不给"重试"（它永远不会成功），也不接管首页——
@@ -512,8 +539,8 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     /**
      * 显示空态：设计文档 §9.9 要求「标题 + 解释 + 一个主动作」。
      *
-     * <p>与错误态的区别是**没有失败原因**、标题也不用错误色——它表达的是"确实没有内容"。
-     * 主动作与错误态的重试一样复用 {@link #homeContent()}。
+     * <p>它表达的是"确实没有内容"：标题不用错误色，也没有失败原因。主动作复用
+     * {@link #homeContent()}。
      */
     private void showEmpty() {
         mBinding.state.setVisibility(View.VISIBLE);
@@ -526,40 +553,14 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     }
 
     /**
-     * 显示错误态：错误色标题 + 失败原因 + 重试。
-     *
-     * <p><b>重试必须回到失败的那一步。</b>首页的错误来自承载本 Fragment 的 Activity 的
-     * **内容源配置加载**（`HomeActivity.initConfig()`），不是本 Fragment 的内容加载——
-     * 实机验证时最初把重试接成 `homeContent()`，结果点了重试页面毫无变化，因为配置根本没被重新拉取。
-     * 因此这里通过 {@link ConfigRetry} 把动作交回 Activity；Activity 未实现时退回内容重载，
-     * 至少不会变成一个死按钮。
-     */
-    private void showError(String message) {
-        mBinding.state.setVisibility(View.VISIBLE);
-        mBinding.state.showError(R.string.error_config_load, message, R.string.error_retry, view -> retryConfig());
-    }
-
-    /**
      * 还没配接口：这不是失败，也不该由本 Fragment 独占整屏。
      *
      * <p>配置为空时首页仍然是"正常首页"：底部导航（点播/设置）照常可用，只是没有内容。
-     * 状态浮层只留给真正的加载失败——用它接管首页会把顶栏和内容一起盖掉。
+     * 状态浮层只留给"确实没有内容"（EMPTY），不用来接管配置加载失败。
      */
     private void showNoConfig() {
         hideState();
         showNativeContent();
-    }
-
-    /** 重新加载内容源配置：交给承载本 Fragment 的 Activity（失败的那一步在它那里）。 */
-    private void retryConfig() {
-        Activity activity = getActivity();
-        if (activity instanceof ConfigRetry) ((ConfigRetry) activity).retryConfig();
-        else homeContent();
-    }
-
-    /** 由承载本 Fragment 的 Activity 实现：重新加载内容源配置。 */
-    public interface ConfigRetry {
-        void retryConfig();
     }
 
     /** 收起状态浮层，回到正常内容。 */
@@ -599,13 +600,17 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
 
     @Override
     public void onItemClick(int position, Class item) {
+        if (position < 0 || position >= mAdapter.getItemCount() || mAdapter.get(position) != item) return;
         mBinding.pager.setCurrentItem(position);
         mAdapter.setSelected(position);
     }
 
     @Override
     public void setFilter(String key, Value value) {
-        getFragment().setFilter(key, value);
+        if (mAdapter.getItemCount() > 0) {
+            FolderFragment fragment = getFragment();
+            if (fragment != null) fragment.setFilter(key, value);
+        }
     }
 
     @Override
@@ -795,7 +800,7 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
     }
 
 
-    class PageAdapter extends FragmentStatePagerAdapter {
+    class PageAdapter extends CategoryPagerAdapter {
 
         public PageAdapter(@NonNull FragmentManager fm) {
             super(fm);
@@ -811,10 +816,6 @@ public class VodFragment extends BaseFragment implements ConfigListener, SiteLis
         @Override
         public int getCount() {
             return mAdapter.getItemCount();
-        }
-
-        @Override
-        public void destroyItem(@NonNull ViewGroup container, int position, @NonNull Object object) {
         }
     }
 }

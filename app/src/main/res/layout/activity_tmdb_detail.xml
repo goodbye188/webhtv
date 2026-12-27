@@ -510,6 +510,25 @@
                                 android:textSize="13sp"
                                 app:backgroundTint="?attr/colorSurfaceContainerHigh"
                                 app:strokeColor="@android:color/transparent" />
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/detailMore"
+                                style="?attr/materialButtonOutlinedStyle"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:layout_weight="1"
+                                android:includeFontPadding="false"
+                                android:minHeight="48dp"
+                                android:minWidth="0dp"
+                                android:paddingStart="0dp"
+                                android:paddingEnd="0dp"
+                                android:singleLine="true"
+                                android:text="@string/player_audio_more"
+                                android:textColor="@android:color/white"
+                                android:textSize="13sp"
+                                android:visibility="gone"
+                                app:backgroundTint="?attr/colorSurfaceContainerHigh"
+                                app:strokeColor="@android:color/transparent" />
                         </LinearLayout>
                     </LinearLayout>
 
@@ -904,6 +923,12 @@
                             android:paddingEnd="8dp"
                             android:visibility="gone" />
 
+                        <com.fongmi.android.tv.ui.custom.MetadataCommentsView
+                            android:id="@+id/metadataCommentsSection"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:visibility="gone" />
+
                         <TextView
                             android:id="@+id/relatedTitle"
                             android:layout_width="match_parent"
@@ -1161,32 +1186,6 @@
                 android:progressTint="?attr/colorPrimary" />
 
         </LinearLayout>
-
-        <FrameLayout
-            android:id="@+id/playerLoading"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:visibility="gone">
-
-            <com.google.android.material.progressindicator.CircularProgressIndicator
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_gravity="center"
-                android:indeterminate="true"
-                app:indicatorColor="@color/webhtv_color_player_control" />
-
-            <com.google.android.material.textview.MaterialTextView
-                android:id="@+id/playerLoadingTraffic"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_gravity="center"
-                android:layout_marginTop="44dp"
-                android:fontFeatureSettings="tnum"
-                android:textColor="@color/webhtv_color_player_control"
-                android:textSize="16sp"
-                android:visibility="gone" />
-
-        </FrameLayout>
 
         <TextView
             android:id="@+id/playerDisplayTraffic"
@@ -1587,6 +1586,34 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:visibility="gone" />
+
+        <!-- 加载圈必须压在控制栏之上：影视原生模式里 progress 也排在 control 之后。
+             中心播放/暂停按钮在加载期间由代码隐藏，加载时屏幕中央只有一个圈加网速。 -->
+        <FrameLayout
+            android:id="@+id/playerLoading"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone">
+
+            <com.google.android.material.progressindicator.CircularProgressIndicator
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:indeterminate="true"
+                app:indicatorColor="@color/webhtv_color_player_control" />
+
+            <com.google.android.material.textview.MaterialTextView
+                android:id="@+id/playerLoadingTraffic"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center"
+                android:layout_marginTop="44dp"
+                android:fontFeatureSettings="tnum"
+                android:textColor="@color/webhtv_color_player_control"
+                android:textSize="16sp"
+                android:visibility="gone" />
+
+        </FrameLayout>
 
         <com.fongmi.android.tv.ui.custom.LutQuickPanel
             android:id="@+id/lutQuick"

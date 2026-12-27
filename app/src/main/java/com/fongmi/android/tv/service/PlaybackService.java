@@ -13,6 +13,7 @@ import androidx.annotation.Nullable;
 import androidx.media3.common.ForwardingPlayer;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Player;
+import androidx.media3.session.CacheBitmapLoader;
 import androidx.media3.session.CommandButton;
 import androidx.media3.session.DefaultMediaNotificationProvider;
 import androidx.media3.session.LibraryResult;
@@ -31,13 +32,16 @@ import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.bean.Sub;
 import com.fongmi.android.tv.browse.BrowseTree;
+import com.fongmi.android.tv.cache.CacheScheduler;
 import com.fongmi.android.tv.event.ActionEvent;
 import com.fongmi.android.tv.event.ConfigEvent;
 import com.fongmi.android.tv.playback.PlaybackEventCollector;
 import com.fongmi.android.tv.player.PlaybackOwnershipKeys;
 import com.fongmi.android.tv.player.PlayerManager;
 import com.fongmi.android.tv.player.Source;
+import com.fongmi.android.tv.player.TimeshiftPlayer;
 import com.fongmi.android.tv.player.engine.PlaySpec;
+import com.fongmi.android.tv.player.media.ArtworkBitmapLoader;
 import com.fongmi.android.tv.player.lyrics.DesktopLyricsWindow;
 import com.fongmi.android.tv.player.lyrics.LyricsLine;
 import com.fongmi.android.tv.player.lyrics.LyricsResult;
@@ -88,9 +92,75 @@ private AudioHistory.Record audioHistoryRecord;
     private PlayerManager player;
     private String navigationKey;
     private Player exoPlayer;
+    private TimeshiftPlayer timeshiftPlayer;
 
     public static boolean isRunning() {
         return running;
+    }
+
+    /**
+     * 原源租约由播放服务持有：Activity 暂时离开不释放正在消费的代理，
+     * 真正停播／替换媒体／退出才释放。
+     */
+    private static volatile com.fongmi.android.tv.playback.origin.OriginSessionClient originLease;
+    private boolean originKeepAlive;
+    private boolean originPreviousKeepAlive;
+    private String originPlaybackKey;
+
+    private com.fongmi.android.tv.bean.History originHistory;
+    private final Runnable originProgressTicker = new Runnable() {
+        @Override public void run() {
+            if (originLease == null || originLease.isClosed() || player == null || player.isReleased()) return;
+            if (releaseOriginIfMediaReplaced()) return;
+            if (originHistory != null && !com.fongmi.android.tv.setting.Setting.isIncognito()
+                    && com.fongmi.android.tv.playback.origin.OriginProgressWriter.write(originHistory,
+                    player.getPlayer().getCurrentPosition(), player.getPlayer().getDuration())) {
+                if (originLease != null) originLease.progressCommitted();
+            }
+            App.post(this, 5000);
+        }
+    };
+
+    public static void holdOriginLease(com.fongmi.android.tv.playback.origin.OriginSessionClient client,
+                                       com.fongmi.android.tv.bean.History history) {
+        holdOriginLease(client);
+        PlaybackService service = Server.get().getService();
+        if (service != null) {
+            if (!service.originKeepAlive) service.originPreviousKeepAlive = service.keepAlive;
+            service.originKeepAlive = true;
+            service.keepAlive = true;
+            service.originHistory = history;
+            service.originPlaybackKey = client.playbackKey();
+            App.removeCallbacks(service.originProgressTicker);
+            App.post(service.originProgressTicker, 5000);
+        }
+    }
+
+    public static void holdOriginLease(com.fongmi.android.tv.playback.origin.OriginSessionClient client) {
+        if (originLease != null && originLease != client) releaseOriginLease();
+        originLease = client;
+    }
+
+    public static com.fongmi.android.tv.playback.origin.OriginSessionClient originLease() { return originLease; }
+
+    public static void releaseOriginLease() {
+        com.fongmi.android.tv.playback.origin.OriginSessionClient client = originLease;
+        originLease = null;
+        PlaybackService service = Server.get().getService();
+        if (service != null) { App.removeCallbacks(service.originProgressTicker); service.originHistory = null; service.originPlaybackKey = null; if (service.originKeepAlive) { service.originKeepAlive = false; service.keepAlive = service.originPreviousKeepAlive; } }
+        if (client != null) try {
+            client.close();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private boolean releaseOriginIfMediaReplaced() {
+        if (originLease != null && originPlaybackKey != null && player != null
+                && !java.util.Objects.equals(originPlaybackKey, player.getKey())) {
+            releaseOriginLease();
+            return true;
+        }
+        return false;
     }
 
     public static boolean canContinueInBackground() {
@@ -106,13 +176,25 @@ private AudioHistory.Record audioHistoryRecord;
     }
 
     public void replaceBinding(Runnable callback) {
-        if (onNewBinding != null) onNewBinding.run();
+        if (onNewBinding != null && onNewBinding != callback) onNewBinding.run();
         onNewBinding = callback;
     }
 
     @Nullable
     public SessionToken getSessionToken() {
         return session == null ? null : session.getToken();
+    }
+
+    public void clearBinding(Runnable callback) {
+        if (onNewBinding == callback) onNewBinding = null;
+    }
+
+    public boolean hasBindingOwner() {
+        return onNewBinding != null;
+    }
+
+    public boolean isBindingOwner(Runnable callback) {
+        return onNewBinding == callback;
     }
 
     public PlayerManager player() {
@@ -150,7 +232,10 @@ private AudioHistory.Record audioHistoryRecord;
         if (SpiderDebug.isEnabled()) SpiderDebug.log("playback-flow", "service player ready cost=%dms", System.currentTimeMillis() - start);
         exoPlayer = player.getPlayer();
         exoPlayer.addListener(listener);
-        session = new MediaLibrarySession.Builder(this, wrap(exoPlayer), this).build();
+        timeshiftPlayer = new TimeshiftPlayer(wrap(exoPlayer), player.getTimeshift());
+        session = new MediaLibrarySession.Builder(this, timeshiftPlayer, this)
+                .setBitmapLoader(new CacheBitmapLoader(new ArtworkBitmapLoader(this)))
+                .build();
         if (SpiderDebug.isEnabled()) SpiderDebug.log("playback-flow", "service session ready cost=%dms", System.currentTimeMillis() - start);
         session.setSessionActivity(buildDefaultIntent());
         EventBus.getDefault().register(this);
@@ -218,12 +303,20 @@ private AudioHistory.Record audioHistoryRecord;
     }
 
     @Override
+    public void onRebind(Intent intent) {
+        if (SpiderDebug.isEnabled()) SpiderDebug.log("playback-lifecycle", "service rebind action=%s local=%s external=%s %s", intent == null ? null : intent.getAction(), isLocalBind(intent), isExternalBind(intent), serviceState());
+        if (isExternalBind(intent)) externalBound = true;
+        super.onRebind(intent);
+    }
+
+    @Override
     public boolean onUnbind(Intent intent) {
         if (SpiderDebug.isEnabled()) SpiderDebug.log("playback-lifecycle", "service unbind action=%s local=%s external=%s before %s", intent == null ? null : intent.getAction(), isLocalBind(intent), isExternalBind(intent), serviceState());
         if (isExternalBind(intent)) releaseExternal();
         if (isLocalBind(intent)) tryShutdown();
         if (SpiderDebug.isEnabled()) SpiderDebug.log("playback-lifecycle", "service unbind after %s", serviceState());
-        return super.onUnbind(intent);
+        boolean rebind = super.onUnbind(intent);
+        return isExternalBind(intent) || rebind;
     }
 
     @Override
@@ -243,6 +336,7 @@ private AudioHistory.Record audioHistoryRecord;
     public void onDestroy() {
         if (SpiderDebug.isEnabled()) SpiderDebug.log("playback-lifecycle", "service destroy before %s", serviceState());
         running = false;
+        releaseOriginLease();
         syncAudioHistoryProgress(true);
         clearAudioHistoryRecord();
         player.prepareTerminalRelease();
@@ -251,6 +345,9 @@ private AudioHistory.Record audioHistoryRecord;
         releaseSession();
         player.stop();
         player.release();
+        // The playback caches are only reclaimable once no player holds them, so the configured
+        // total limit converges here. Nothing else marks "playback ended" for both engines.
+        CacheScheduler.get().onPlaybackEnded();
         removeForeground();
         Server.get().clearService(this);
         EventBus.getDefault().unregister(this);
@@ -268,6 +365,7 @@ private AudioHistory.Record audioHistoryRecord;
 
     public void suspend() {
         if (SpiderDebug.isEnabled()) SpiderDebug.log("playback-lifecycle", "service suspend %s", serviceState());
+        releaseOriginLease();
         // 播放已停（后台播放关闭 / 挂起），顺带停掉迅雷后台下载；缓存保留。
         Source.get().pause();
         stopAndClear();
@@ -279,6 +377,7 @@ private AudioHistory.Record audioHistoryRecord;
         if (SpiderDebug.isEnabled()) SpiderDebug.log("playback-lifecycle", "service shutdown %s", serviceState());
         running = false;
         keepAlive = false;
+        releaseOriginLease();
         // 退出播放/关服务：停止迅雷后台下载，保留已下载缓存。
         Source.get().pause();
         syncAudioHistoryProgress(true);
@@ -291,7 +390,7 @@ private AudioHistory.Record audioHistoryRecord;
 
     private void tryShutdown() {
         if (SpiderDebug.isEnabled()) SpiderDebug.log("playback-lifecycle", "service tryShutdown %s", serviceState());
-        if (keepAlive) return;
+        if (keepAlive || originLease != null && !originLease.isClosed()) return;
         if (!hasNavigationCallback() && !hasExternalClient()) shutdown();
     }
 
@@ -554,8 +653,41 @@ private AudioHistory.Record audioHistoryRecord;
         interceptItem(items.get(idx), startPositionMs > 0 ? startPositionMs : 0);
     }
 
+    private void traceSessionSeek(long positionMs, int mediaItemIndex) {
+        if (!com.github.catvod.crawler.DebugLogStore.acceptsTag("playback-seek")) return;
+        var controller = session == null ? null : session.getControllerForCurrentRequest();
+        String source = controller == null ? "unattributed_controller"
+                : getPackageName().equals(controller.getPackageName()) ? "app_controller" : "external_controller";
+        com.github.catvod.crawler.SpiderDebug.log("playback-seek", "phase=command_dispatch source=%s targetMs=%d mediaIndex=%d",
+                source, positionMs, mediaItemIndex);
+    }
+
     private ForwardingPlayer wrap(Player base) {
         return new ForwardingPlayer(base) {
+            @Override
+            public void seekTo(long positionMs) {
+                traceSessionSeek(positionMs, androidx.media3.common.C.INDEX_UNSET);
+                super.seekTo(positionMs);
+            }
+
+            @Override
+            public void seekTo(int mediaItemIndex, long positionMs) {
+                traceSessionSeek(positionMs, mediaItemIndex);
+                super.seekTo(mediaItemIndex, positionMs);
+            }
+
+            @Override
+            public void seekToDefaultPosition() {
+                traceSessionSeek(androidx.media3.common.C.TIME_UNSET, androidx.media3.common.C.INDEX_UNSET);
+                super.seekToDefaultPosition();
+            }
+
+            @Override
+            public void seekToDefaultPosition(int mediaItemIndex) {
+                traceSessionSeek(androidx.media3.common.C.TIME_UNSET, mediaItemIndex);
+                super.seekToDefaultPosition(mediaItemIndex);
+            }
+
             @Override
             public void setMediaItem(@NonNull MediaItem item) {
                 interceptItem(item, 0);
@@ -696,12 +828,23 @@ private AudioHistory.Record audioHistoryRecord;
     }
 
     @Override
+    public void onTimeshiftChanged() {
+        if (timeshiftPlayer != null) timeshiftPlayer.refresh();
+        playerCallbacks.forEach(PlayerCallback::onTimeshiftChanged);
+    }
+
+    @Override
     public void onPlayerRebuild(Player newPlayer, boolean resetVideoSurface) {
         exoPlayer.removeListener(listener);
         exoPlayer = newPlayer;
         exoPlayer.addListener(listener);
         PlaybackEventCollector.get().setPlayer(player);
-        if (session != null) session.setPlayer(wrap(newPlayer));
+        if (timeshiftPlayer != null) {
+            timeshiftPlayer.updatePlayer(wrap(newPlayer));
+        } else if (session != null) {
+            timeshiftPlayer = new TimeshiftPlayer(wrap(newPlayer), player.getTimeshift());
+            session.setPlayer(timeshiftPlayer);
+        }
         playerCallbacks.forEach(callback -> callback.onPlayerRebuild(newPlayer, resetVideoSurface));
     }
 
@@ -719,6 +862,7 @@ public void onIsPlayingChanged(boolean isPlaying) {
             PlaybackEventCollector.get().onPlaybackStateChanged(player, state);
             if (desktopLyrics != null) desktopLyrics.update(player);
             if (state == Player.STATE_READY) {
+                App.post(() -> releaseOriginIfMediaReplaced());
                 updateAudioHistoryForReady();
                 scheduleAudioHistorySync();
             }
@@ -817,6 +961,9 @@ public void onIsPlayingChanged(boolean isPlaying) {
         }
 
         default void onSubtitleSelected(Sub sub) {
+        }
+
+        default void onTimeshiftChanged() {
         }
 
         default void onPlayerRebuild(Player player, boolean resetVideoSurface) {

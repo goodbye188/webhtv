@@ -196,7 +196,7 @@ public class KeepActivity extends BaseActivity implements KeepAdapter.OnClickLis
     }
 
     private void getKeep() {
-        mAllKeeps = new ArrayList<>(Keep.getVod());
+        mAllKeeps = new ArrayList<>(Keep.getVodForDisplay());
         if (!mGroup.isEmpty() && !KeepGroupsDialog.getGroups().contains(mGroup)) mGroup = "";
         setupGroupTabs();
         applyFilter();
@@ -246,7 +246,7 @@ public class KeepActivity extends BaseActivity implements KeepAdapter.OnClickLis
         VodConfig.load(config, new Callback() {
             @Override
             public void success() {
-                VideoActivity.start(getActivity(), item.getSiteKey(), item.getVodId(), item.getVodName(), item.getVodPic());
+                VideoActivity.keep(getActivity(), item.getSiteKey(), item.getVodId(), item.getVodName(), item.getVodPic());
             }
 
             @Override
@@ -277,7 +277,7 @@ public class KeepActivity extends BaseActivity implements KeepAdapter.OnClickLis
         Config config = Config.find(item.getCid());
         if (config == null) SearchActivity.start(this, item.getVodName());
         else if (item.getCid() != VodConfig.getCid()) loadConfig(config, item);
-        else VideoActivity.start(this, item.getSiteKey(), item.getVodId(), item.getVodName(), item.getVodPic());
+        else VideoActivity.keep(this, item.getSiteKey(), item.getVodId(), item.getVodName(), item.getVodPic());
     }
 
     @Override
@@ -325,6 +325,13 @@ public class KeepActivity extends BaseActivity implements KeepAdapter.OnClickLis
         else if (item.getItemId() == R.id.sync) onSync();
         else if (item.getItemId() == R.id.group) KeepGroupsDialog.show(this);
         return super.onOptionsItemSelected(item);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // 从播放页返回后刷新收藏进度集数（Keep 自身持有的进度会在播放时更新）。
+        if (mAdapter != null && !mAdapter.isDelete()) getKeep();
     }
 
     @Override

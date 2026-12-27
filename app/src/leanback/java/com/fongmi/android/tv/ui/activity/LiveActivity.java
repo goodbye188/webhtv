@@ -74,6 +74,7 @@ import com.fongmi.android.tv.ui.dialog.TrackDialog;
 import com.fongmi.android.tv.utils.Clock;
 import com.fongmi.android.tv.utils.ImgUtil;
 import com.fongmi.android.tv.utils.Notify;
+import com.fongmi.android.tv.utils.KeyUtil;
 import com.fongmi.android.tv.utils.ResUtil;
 import com.fongmi.android.tv.utils.Traffic;
 
@@ -132,6 +133,11 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
      */
     private int mLineFallbackAnchor = -1;
     private boolean mLineFallbackExhausted;
+    private KeyEvent mDispatchingKeyEvent;
+    private boolean mHasSuppressedLineSwitch;
+    private int mSuppressedLineKeyCode = KeyEvent.KEYCODE_UNKNOWN;
+    private int mSuppressedLineDeviceId;
+    private long mSuppressedLineDownTime;
 
     public static void start(Context context) {
         context.startActivity(new Intent(context, LiveActivity.class).putExtra("empty", LiveConfig.isEmpty()));
@@ -584,6 +590,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void switchPlayerKernel(int type) {
+        cancelKeySeek();
         player().switchPlayer(type);
         setPlayerKernel();
         setDecode();
@@ -596,6 +603,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void onDecode() {
+        cancelKeySeek();
         player().toggleDecode();
         setDecode();
     }
@@ -608,6 +616,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void showUI() {
+        cancelKeySeek();
         if (isVisible(mBinding.recycler) || mGroupAdapter.getItemCount() == 0) return;
         mBinding.recycler.setVisibility(View.VISIBLE);
         setPosition();
@@ -662,6 +671,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         Track.delete(player().getKey());
         player().resetTrack();
         player().reset();
+        cancelKeySeek();
         player().stop();
         if (!mFailedThisSession) {
             mFailedThisSession = true;
@@ -691,12 +701,14 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         mPendingReloadMsg = msg;
         player().resetTrack();
         player().reset();
+        cancelKeySeek();
         player().stop();
         fetch();
     }
 
     @Override
     protected void onReclaim() {
+        cancelKeySeek();
         Result result = mViewModel.url().getValue();
         if (result != null) start(result);
     }
@@ -724,6 +736,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     @Override
     protected void onPlayingChanged(boolean isPlaying) {
         if (isPlaying) App.removeCallbacks(mBufferingTimeout);
+        if (!isPlaying && isPaused()) cancelKeySeek();
         if (isPlaying || isPaused()) updatePlayControl(isPlaying);
     }
 
@@ -787,6 +800,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     private void showControl(View view) {
         // 与 mobile 一致：唤出控制栏时重算轨道类按钮，用户重新开启后不必等下一次轨道变化。
         if (service() != null) setTrackVisible();
+        cancelKeySeek();
         setPlayParamsState();
         mBinding.control.getRoot().setVisibility(View.VISIBLE);
         // 控制栏显示时统一由 PlayerOsdController 显示标题、分辨率和时间，避免旧栏重影
@@ -798,6 +812,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void hideControl() {
+        cancelKeySeek();
         mBinding.control.getRoot().setVisibility(View.GONE);
         mBinding.widget.top.setVisibility(View.GONE);
         if (mOsd != null) mOsd.setControlsVisible(false);
@@ -848,6 +863,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void onToggle() {
+        cancelKeySeek();
         if (isVisible(mBinding.control.getRoot())) hideControl();
         else if (isVisible(mBinding.recycler)) hideUI();
         else showUI();
@@ -970,6 +986,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void fetch(EpgData item) {
+        cancelKeySeek();
         if (mChannel == null) return;
         App.removeCallbacks(mEndRetry);
         App.removeCallbacks(mBufferingTimeout);
@@ -982,6 +999,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void fetch() {
+        cancelKeySeek();
         if (mChannel == null) return;
         App.removeCallbacks(mEndRetry);
         App.removeCallbacks(mBufferingTimeout);
@@ -995,6 +1013,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void start(Result result) {
+        cancelKeySeek();
         String realUrl = result.getRealUrl();
         if (isSameReloadUrl(realUrl)) {
             String msg = mPendingReloadMsg;
@@ -1077,6 +1096,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         LiveConfig.get().setHome(item);
         player().reset();
         player().clear();
+        cancelKeySeek();
         player().stop();
         resetLineFallback();
         resetAdapter();
@@ -1276,16 +1296,27 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         fetch();
     }
 
+    @Override
+    public void onSeekEnd(long time) {
+        seek(time);
+    }
+
     private void seek(long time) {
-        mKeyDown.reset();
+        boolean allowed = canSeek();
+        clearSuppressedLineSwitch();
+        cancelKeySeek();
+        hideCenter();
+        if (!allowed) return;
         seekTo(time);
     }
 
     private void onPaused() {
+        cancelKeySeek();
         controller().pause();
     }
 
     private void onPlay() {
+        cancelKeySeek();
         controller().play();
     }
 
@@ -1295,9 +1326,19 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (KeyUtil.isActionDown(event) && (!dispatch(true) || (!KeyUtil.isLeftKey(event) && !KeyUtil.isRightKey(event) && !KeyUtil.isBackKey(event)))) cancelKeySeek();
+        if (KeyUtil.isActionDown(event) && (KeyUtil.isLeftKey(event) || KeyUtil.isRightKey(event))) {
+            if (!dispatch(true)) markSuppressedLineSwitch(event);
+            else if (event.getRepeatCount() == 0) clearSuppressedLineSwitch();
+        }
         if (isVisible(mBinding.control.getRoot())) setR1Callback();
         if (isVisible(mBinding.control.getRoot())) mFocus2 = getCurrentFocus();
-        if (mKeyDown.hasEvent(event) && service() != null) mKeyDown.onKeyDown(event);
+        mDispatchingKeyEvent = event;
+        try {
+            if (mKeyDown != null && mKeyDown.hasEvent(event) && service() != null) mKeyDown.onKeyDown(event);
+        } finally {
+            mDispatchingKeyEvent = null;
+        }
         return super.dispatchKeyEvent(event);
     }
 
@@ -1323,9 +1364,76 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         setPosition(LiveConfig.get().findByChannelNumber(number, mGroupAdapter.unmodifiableList()));
     }
 
+    private void cancelKeySeek() {
+        if (mKeyDown != null) mKeyDown.cancelSeek();
+    }
+
+    private boolean canControlPlayback() {
+        return service() != null && !isFinishing() && !isDestroyed() && !isPlaybackExiting() && !isRedirect()
+                && !hasOtherBindingOwner(service()) && (isOwner() || player().isEmpty());
+    }
+
+    private boolean canSwitchLine() {
+        return canControlPlayback() && !playbackCatchup && !player().getTimeshift().isActive()
+                && (player().isEmpty() || controller() == null && !player().isLive() || !player().canSeek());
+    }
+
+    private void markSuppressedLineSwitch(KeyEvent event) {
+        if (event == null || !KeyUtil.isActionDown(event)) return;
+        mHasSuppressedLineSwitch = true;
+        mSuppressedLineKeyCode = event.getKeyCode();
+        mSuppressedLineDeviceId = event.getDeviceId();
+        mSuppressedLineDownTime = event.getDownTime();
+    }
+
+    private boolean consumeSuppressedLineSwitch(KeyEvent event) {
+        if (!mHasSuppressedLineSwitch || event == null) return false;
+        boolean match = mSuppressedLineKeyCode == event.getKeyCode()
+                && mSuppressedLineDeviceId == event.getDeviceId()
+                && mSuppressedLineDownTime == event.getDownTime();
+        if (match) clearSuppressedLineSwitch();
+        return match;
+    }
+
+    private void clearSuppressedLineSwitch() {
+        mHasSuppressedLineSwitch = false;
+        mSuppressedLineKeyCode = KeyEvent.KEYCODE_UNKNOWN;
+        mSuppressedLineDeviceId = 0;
+        mSuppressedLineDownTime = 0;
+    }
+
+    @Override
+    public boolean canSeek() {
+        if (!canControlPlayback() || player().isEmpty()) return false;
+        if (controller() != null) return player().canSeek();
+        return playbackCatchup && !player().isLive() && player().getDuration() > 0
+                && player().getPlayer() != null
+                && player().getPlayer().isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM);
+    }
+
+    @Override
+    public String getSeekSession() {
+        return service() == null ? com.fongmi.android.tv.player.PlaybackTrace.NONE : player().getPlaybackTraceId();
+    }
+
+    @Override
+    public void onSeekCancel() {
+        hideCenter();
+    }
+
+    @Override
+    public void onSeekUnavailable(KeyEvent event) {
+        if (consumeSuppressedLineSwitch(event)) return;
+        CustomKeyDownLive.Listener.super.onSeekUnavailable(event);
+    }
+
     @Override
     public void onSeeking(long time) {
-        if (player().isLive()) return;
+        if (!canSeek()) {
+            hideCenter();
+            return;
+        }
+        markSuppressedLineSwitch(mDispatchingKeyEvent);
         mBinding.widget.center.setVisibility(View.VISIBLE);
         mBinding.widget.duration.setText(player().getDurationTime());
         mBinding.widget.position.setText(player().getPositionTime(time));
@@ -1347,14 +1455,12 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
 
     @Override
     public void onKeyLeft(long time) {
-        if (player().isLive()) prevLine();
-        else App.post(() -> seek(time), 250);
+        if (canSwitchLine()) prevLine();
     }
 
     @Override
     public void onKeyRight(long time) {
-        if (player().isLive()) nextLine(true);
-        else App.post(() -> seek(time), 250);
+        if (canSwitchLine()) nextLine(true);
     }
 
     @Override
@@ -1393,6 +1499,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
 
     @Override
     protected void onStop() {
+        cancelKeySeek();
         super.onStop();
         if (mOsd != null) mOsd.stop();
         if (PlayerSetting.isBackgroundOff()) mClock.stop();
@@ -1400,6 +1507,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
 
     @Override
     protected void onBackInvoked() {
+        cancelKeySeek();
         if (isVisible(mBinding.control.getRoot())) {
             hideControl();
         } else if (isVisible(mBinding.widget.bottom)) {
@@ -1421,6 +1529,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
 
     @Override
     protected void onDestroy() {
+        cancelKeySeek();
         mClock.release();
         Source.get().exit();
         App.removeCallbacks(mR0, mR1, mR2, mR3, mR4);

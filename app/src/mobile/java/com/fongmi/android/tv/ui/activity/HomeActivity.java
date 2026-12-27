@@ -12,6 +12,7 @@ import androidx.annotation.NonNull;
 import androidx.core.content.pm.ShortcutInfoCompat;
 import androidx.core.content.pm.ShortcutManagerCompat;
 import androidx.core.graphics.drawable.IconCompat;
+import androidx.lifecycle.ViewModelProvider;
 import androidx.viewbinding.ViewBinding;
 
 import com.fongmi.android.tv.App;
@@ -30,6 +31,7 @@ import com.fongmi.android.tv.event.StateEvent;
 import com.fongmi.android.tv.impl.Callback;
 import com.fongmi.android.tv.lab.LabActivity;
 import com.fongmi.android.tv.lab.LabConfig;
+import com.fongmi.android.tv.model.SiteViewModel;
 import com.fongmi.android.tv.player.Source;
 import com.fongmi.android.tv.receiver.ShortcutReceiver;
 import com.fongmi.android.tv.following.FollowingScheduler;
@@ -44,14 +46,17 @@ import com.fongmi.android.tv.ui.custom.NavOrbView;
 import com.fongmi.android.tv.ui.fragment.SettingEnhanceFragment;
 import com.fongmi.android.tv.ui.fragment.SettingAdFragment;
 import com.fongmi.android.tv.ui.fragment.SettingAiFragment;
+import com.fongmi.android.tv.ui.fragment.SettingDetailFragment;
 import com.fongmi.android.tv.ui.fragment.SettingTmdbFragment;
 import com.fongmi.android.tv.ui.fragment.SettingDanmakuFragment;
 import com.fongmi.android.tv.ui.fragment.SettingFragment;
 import com.fongmi.android.tv.ui.fragment.SettingPersonalFragment;
 import com.fongmi.android.tv.ui.fragment.SettingPlayerFragment;
 import com.fongmi.android.tv.ui.fragment.SettingSubtitleFragment;
+import com.fongmi.android.tv.ui.fragment.SubtitleServicesFragment;
 import com.fongmi.android.tv.ui.fragment.VodFragment;
 import com.fongmi.android.tv.utils.CrashRestartMode;
+import com.fongmi.android.tv.utils.PreviousProcessCrashRecovery;
 import com.fongmi.android.tv.utils.FileChooser;
 import com.fongmi.android.tv.utils.MobileWindow;
 import com.fongmi.android.tv.utils.Notify;
@@ -79,6 +84,7 @@ public class HomeActivity extends BaseActivity implements NavOrbView.OnNavItemCl
     private boolean wideWindow;
     private int currentPosition;
     private boolean returnVodFromEnhance;
+    private int subtitleServicesReturnPosition = 2;
 
     @Override
     protected ViewBinding getBinding() {
@@ -99,6 +105,7 @@ public class HomeActivity extends BaseActivity implements NavOrbView.OnNavItemCl
 
     @Override
     protected void initView(Bundle savedInstanceState) {
+        new ViewModelProvider(this).get(SiteViewModel.class).getAction().observe(this, result -> Notify.show(result.getMsg()));
         wideWindow = MobileWindow.isWide(this);
         returnVodFromEnhance = savedInstanceState != null && savedInstanceState.getBoolean(STATE_RETURN_VOD_FROM_ENHANCE);
         currentPosition = savedInstanceState == null ? 0 : savedInstanceState.getInt(STATE_CURRENT_POSITION, 0);
@@ -139,6 +146,10 @@ public class HomeActivity extends BaseActivity implements NavOrbView.OnNavItemCl
     }
 
     private void checkAction(Intent intent) {
+        PreviousProcessCrashRecovery.checkBeforeConfig(this, () -> handleAction(intent));
+    }
+
+    private void handleAction(Intent intent) {
         if (intent.hasExtra(EXTRA_NAV_POSITION)) {
             change(intent.getIntExtra(EXTRA_NAV_POSITION, 0));
             intent.removeExtra(EXTRA_NAV_POSITION);
@@ -172,6 +183,8 @@ public class HomeActivity extends BaseActivity implements NavOrbView.OnNavItemCl
             case 7 -> SettingTmdbFragment.newInstance();
             case 8 -> SettingAiFragment.newInstance();
             case 9 -> SettingAdFragment.newInstance();
+            case 10 -> SettingDetailFragment.newInstance();
+            case 11 -> SubtitleServicesFragment.newInstance();
             default -> null;
         });
         if (savedInstanceState == null) change(0);
@@ -185,6 +198,10 @@ public class HomeActivity extends BaseActivity implements NavOrbView.OnNavItemCl
     }
 
     private void initConfig() {
+        PreviousProcessCrashRecovery.checkBeforeConfig(this, this::loadConfig);
+    }
+
+    private void loadConfig() {
         if (CrashRestartMode.consume()) {
             checkAction(getIntent());
             StateEvent.empty();
@@ -206,7 +223,9 @@ public class HomeActivity extends BaseActivity implements NavOrbView.OnNavItemCl
             public void error(String msg) {
                 resetVodChrome();
                 checkAction(getIntent());
-                StateEvent.empty();
+                // 失败发 ERROR（带原因），不发 EMPTY（EMPTY 现在渲染全屏空态）：消费方收到
+                // ERROR 只收起浮层与转圈、回到原生首页，顶栏与切换内容源照常可用，失败由吐司提示。
+                StateEvent.error(msg);
                 Notify.show(msg);
             }
         };
@@ -246,6 +265,11 @@ public class HomeActivity extends BaseActivity implements NavOrbView.OnNavItemCl
         setNavigationVisible(true);
         if (position < 2) selectNavigation(position);
         else changeFragment(position);
+    }
+
+    public void openSubtitleServices(int returnPosition) {
+        subtitleServicesReturnPosition = returnPosition;
+        change(11);
     }
 
     public void setNavigationVisible(boolean visible) {
@@ -321,7 +345,7 @@ public class HomeActivity extends BaseActivity implements NavOrbView.OnNavItemCl
     }
 
     private boolean isSettingSubPageVisible() {
-        return mManager.isVisible(2) || mManager.isVisible(3) || mManager.isVisible(4) || mManager.isVisible(5) || mManager.isVisible(6) || mManager.isVisible(7) || mManager.isVisible(8) || mManager.isVisible(9);
+        return mManager.isVisible(2) || mManager.isVisible(3) || mManager.isVisible(4) || mManager.isVisible(5) || mManager.isVisible(6) || mManager.isVisible(7) || mManager.isVisible(8) || mManager.isVisible(9) || mManager.isVisible(10);
     }
 
     private void refreshWebHomeChromeLayout() {
@@ -459,6 +483,8 @@ public class HomeActivity extends BaseActivity implements NavOrbView.OnNavItemCl
         } else if (returnVodFromEnhance && mManager.isVisible(3)) {
             returnVodFromEnhance = false;
             change(0);
+        } else if (mManager.isVisible(11)) {
+            change(subtitleServicesReturnPosition);
         } else if (isSettingSubPageVisible()) {
             change(1);
         } else if (mManager.isVisible(1)) {
@@ -471,6 +497,7 @@ public class HomeActivity extends BaseActivity implements NavOrbView.OnNavItemCl
 
     @Override
     protected void onDestroy() {
+        PreviousProcessCrashRecovery.release(this);
         if (mChrome != null) mChrome.destroy();
         LiveConfig.get().clear();
         VodConfig.get().clear("mobile-home-destroy");
