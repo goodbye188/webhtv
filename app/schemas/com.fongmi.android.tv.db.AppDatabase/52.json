@@ -2,11 +2,11 @@
   "formatVersion": 1,
   "database": {
     "version": 52,
-    "identityHash": "385c4ab5c65fab814f05d21112beab5f",
+    "identityHash": "b5f729c67cbacedfc92b6678f44550a3",
     "entities": [
       {
         "tableName": "Keep",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`key` TEXT NOT NULL, `siteName` TEXT, `vodName` TEXT, `vodPic` TEXT, `createTime` INTEGER NOT NULL, `type` INTEGER NOT NULL, `cid` INTEGER NOT NULL, `episodeRemarks` TEXT DEFAULT '', `episodeUrl` TEXT DEFAULT '', `episodeNumber` INTEGER NOT NULL DEFAULT 0, `position` INTEGER NOT NULL DEFAULT 0, `duration` INTEGER NOT NULL DEFAULT 0, `vodFlag` TEXT DEFAULT '', `mediaType` TEXT DEFAULT '', `tmdbId` INTEGER NOT NULL DEFAULT 0, `tmdbSeasonNumber` INTEGER NOT NULL DEFAULT 0, `tmdbEpisodeNumber` INTEGER NOT NULL DEFAULT 0, `progressTime` INTEGER NOT NULL DEFAULT 0, `group` TEXT DEFAULT '', PRIMARY KEY(`key`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`key` TEXT NOT NULL, `siteName` TEXT, `vodName` TEXT, `vodPic` TEXT, `createTime` INTEGER NOT NULL, `type` INTEGER NOT NULL, `cid` INTEGER NOT NULL, `episodeRemarks` TEXT DEFAULT '', `episodeUrl` TEXT DEFAULT '', `episodeNumber` INTEGER NOT NULL DEFAULT 0, `position` INTEGER NOT NULL DEFAULT 0, `duration` INTEGER NOT NULL DEFAULT 0, `vodFlag` TEXT DEFAULT '', `mediaType` TEXT DEFAULT '', `tmdbId` INTEGER NOT NULL DEFAULT 0, `tmdbSeasonNumber` INTEGER NOT NULL DEFAULT 0, `tmdbEpisodeNumber` INTEGER NOT NULL DEFAULT 0, `progressTime` INTEGER NOT NULL DEFAULT 0, `group` TEXT, PRIMARY KEY(`key`))",
         "fields": [
           {
             "fieldPath": "key",
@@ -123,8 +123,7 @@
           {
             "fieldPath": "group",
             "columnName": "group",
-            "affinity": "TEXT",
-            "defaultValue": "''"
+            "affinity": "TEXT"
           }
         ],
         "primaryKey": {
@@ -888,7 +887,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '385c4ab5c65fab814f05d21112beab5f')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'b5f729c67cbacedfc92b6678f44550a3')"
     ]
   }
 }

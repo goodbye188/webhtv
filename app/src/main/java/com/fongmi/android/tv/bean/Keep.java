@@ -85,7 +85,6 @@ public class Keep implements Diffable<Keep> {
     @ColumnInfo(defaultValue = "0")
     private long progressTime;
     @SerializedName("group")
-    @ColumnInfo(defaultValue = "")
     private String group;
 
     public static List<Keep> arrayFrom(String str) {

@@ -359,8 +359,10 @@ public class Migrations {
     public static final Migration MIGRATION_51_52 = new Migration(51, 52) {
         @Override
         public void migrate(@NonNull SupportSQLiteDatabase database) {
+            // 不加 DEFAULT：老 AVstar 49 库已有 group TEXT（无默认），加默认会与 Room 校验冲突。
             addColumnIfMissing(database, "Keep", "group",
-                    "ALTER TABLE Keep ADD COLUMN `group` TEXT DEFAULT ''");
+                    "ALTER TABLE Keep ADD COLUMN `group` TEXT");
+            database.execSQL("UPDATE Keep SET `group` = '' WHERE `group` IS NULL");
             addColumnIfMissing(database, "Config", "interfaceKey",
                     "ALTER TABLE Config ADD COLUMN `interfaceKey` TEXT");
             addColumnIfMissing(database, "Config", "urlsJson",
