@@ -1764,10 +1764,10 @@ public class SiteApi {
     @NonNull
     public static Result fetchPic(@NonNull Site site, @NonNull Result result) throws Exception {
         if (site.getType() > 2 || result.getList().isEmpty() || !result.getVod().getPic().isEmpty()) return result;
+        // categories 只用于 setTypes 控制分类 tab 显示，不参与补图过滤；
+        // 补图失败也保留原结果，最多是不显示封面，不能把列表清空。
         ArrayList<String> ids = new ArrayList<>();
-        boolean empty = site.getCategories().isEmpty();
-        for (Vod item : result.getList()) if (empty || site.getCategories().contains(item.getTypeName())) ids.add(item.getId());
-        if (ids.isEmpty()) return result.clear();
+        for (Vod item : result.getList()) ids.add(item.getId());
         ArrayMap<String, String> params = new ArrayMap<>();
         params.put("ac", ac(site.getType()));
         params.put("ids", TextUtils.join(",", ids));

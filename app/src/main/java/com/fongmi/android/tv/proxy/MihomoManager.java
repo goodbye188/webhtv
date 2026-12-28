@@ -334,6 +334,20 @@ public final class MihomoManager {
     private String fixConfig(String config, String selected) {
         config = config.replace(CRLF, LF).replace(CR, LF);
         if (!TextUtils.isEmpty(selected)) config = buildSelectedConfig(config, selected);
+        // DNS 优化：使用纯 IP 传统 DNS（自编译 Go 内核缺 CA 根证书，DoH 会 x509 失败，见 ProxySubscriptionManager:854）
+        config = "dns:\n" +
+            "  enable: true\n" +
+            "  listen: 127.0.0.1:5353\n" +
+            "  ipv6: true\n" +
+            "  default-nameserver:\n" +
+            "    - 114.114.114.114\n" +
+            "    - 223.5.5.5\n" +
+            "    - 119.29.29.29\n" +
+            "  nameserver:\n" +
+            "    - 114.114.114.114\n" +
+            "    - 223.5.5.5\n" +
+            "    - 119.29.29.29\n" +
+            config;
         config = putTopLevel(config, "mixed-port", String.valueOf(MIXED_PORT));
         config = putTopLevel(config, "allow-lan", "false");
         config = putTopLevel(config, "bind-address", "'127.0.0.1'");
@@ -349,7 +363,7 @@ public final class MihomoManager {
                 String proxies = extractBlock(config, "proxies");
                 if (TextUtils.isEmpty(proxies)) return config;
                 StringBuilder sb = new StringBuilder();
-                sb.append("mode: rule\nipv6: false\n");
+                sb.append("mode: rule\nipv6: true\n");
                 sb.append(proxies);
                 sb.append("proxy-groups:\n  - name: XYS_PROXY\n    type: select\n    proxies:\n      - ");
                 sb.append(quote(selected));
